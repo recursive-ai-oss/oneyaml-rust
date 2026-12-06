@@ -2,10 +2,11 @@ name: CI
 
 # One Linux job: the repository's fast test set on stable Rust. The rest (formatting, clippy, rustdoc, the minimum supported Rust,
 # the full unoptimized tests on stable and beta) runs on self-hosted test machines and reports as commit statuses (`matrix/*`).
+# Runs on pushes to main and on pull requests; release candidates and other branches are tested on the self-hosted test machines.
 on:
   pull_request:
   push:
-    branches: [main, 'ci-check/**']
+    branches: [main]
   workflow_dispatch:
 
 # Read-only token for every job. No job uses a secret, so pull requests
