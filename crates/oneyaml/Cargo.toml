@@ -1,6 +1,6 @@
 [package]
 name = "oneyaml"
-description = "oneyaml — one core, one interpretation: serde + lossless editing for YAML 1.2."
+description = "serde and lossless, comment-preserving editing for YAML 1.2, in one crate: one parser, so a typed read and an edit never disagree about what a file means."
 keywords = ["yaml", "serde", "lossless", "parser", "config"]
 categories = ["encoding", "parser-implementations", "config"]
 readme = "README.md"
