@@ -12,6 +12,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/recursive-ai-oss/oneyaml-rust"
+homepage = "https://recursiveai.org/oneyaml/"
 
 # For comparing oneyaml with itself only (`bench probe` before and after
 # a change): release settings in a single codegen unit, so counts don't
