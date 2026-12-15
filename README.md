@@ -1,5 +1,7 @@
 # oneyaml
 
+[Website](https://recursiveai.org/oneyaml/) · [Docs](https://recursiveai.org/oneyaml/rust/docs/) · [Cookbook](https://recursiveai.org/oneyaml/rust/cookbook/)
+
 **serde and lossless, comment-preserving editing for YAML 1.2, in one
 crate.** Both run on one parser and one interpretation of the file, so a
 typed read and an edit never disagree about what it means. Correct by
