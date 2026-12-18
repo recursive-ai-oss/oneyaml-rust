@@ -87,7 +87,7 @@ does is an opt-in departure from YAML 1.2, off by default:
 
 | | Default | `Compat::serde_yaml()` |
 |---|---|---|
-| Duplicate keys | error `Y1013` | last wins, warning `Y1014` |
+| Duplicate keys | error `Y1013` | as `serde_yaml`: an error in `Value`, `Mapping` and structs; the last value, with warning `Y1014`, in typed maps (`DuplicateKeys::SerdeYaml`, see [Duplicate keys](#duplicate-keys)) |
 | `0b1010`, `-0x10`, `+0x10` | strings (not YAML 1.2) | integers, as `serde_yaml` reads them (`yaml11_int_forms`) |
 | `!Square 2.0` into an enum | a tagged string: no `f64` content | `Square(2.0)`, read and written as `serde_yaml` does (`resolve_tagged_variant_content`, see [Enums](#enums)) |
 | Output layout | sequences indented under their key | `serde_yaml`'s layout, byte for byte where possible (`Layout::SerdeYaml`) |
@@ -201,11 +201,14 @@ assert_eq!(e.path().map(|p| p.to_string()).as_deref(), Some("port"));
 `from_str_with_diagnostics`:
 
 ```rust
-use oneyaml::{Compat, Value};
+use std::collections::HashMap;
+use oneyaml::Compat;
 
-let (v, warnings) =
-    oneyaml::from_str_with_diagnostics::<Value>("a: 1\na: 2\n", &Compat::serde_yaml())?;
-assert_eq!(v["a"].as_u64(), Some(2));
+let (m, warnings) = oneyaml::from_str_with_diagnostics::<HashMap<String, u64>>(
+    "a: 1\na: 2\n",
+    &Compat::serde_yaml(),
+)?;
+assert_eq!(m["a"], 2);
 assert_eq!(warnings[0].code, oneyaml::code::DUPLICATE_KEY_LAST_WINS);
 # Ok::<(), oneyaml::Error>(())
 ```
@@ -213,11 +216,30 @@ assert_eq!(warnings[0].code, oneyaml::code::DUPLICATE_KEY_LAST_WINS);
 ## Duplicate keys
 
 YAML requires unique keys, so a duplicate is an error by default (`Y1013`,
-with a "first defined here" label). `serde_yaml` also refuses duplicates in
-`Value` and in structs, but its typed maps (`HashMap`, `BTreeMap`) keep the
-last value. `Compat::serde_yaml()` (or `.duplicate_keys(DuplicateKeys::LastWins)`)
-keeps the last value everywhere — `Value`, structs, and maps — and always
-records a warning (`Y1014`).
+with a "first defined here" label). `serde_yaml` is not that strict
+everywhere: it refuses a repeated key in a `Value`, a `Mapping` and a
+struct (serde's "duplicate field" error for a field written twice), but a
+typed map (`HashMap`, `BTreeMap`) keeps the last value, and a key that the
+target ignores is not checked at all.
+
+`Compat::serde_yaml()` sets `DuplicateKeys::SerdeYaml`, which reads each of
+those places as `serde_yaml` does:
+
+| Target | `serde_yaml` | `Compat::serde_yaml()` |
+|---|---|---|
+| derived struct, field written twice | error ("duplicate field") | the same error |
+| `Value`, `Mapping` (also as a field or a map value) | error | error `Y1013` |
+| `HashMap`, `BTreeMap` | last value | last value, warning `Y1014` |
+| a key the struct ignores, repeated | read | read, warning `Y1014` |
+
+Earlier releases kept the last value in every target under the preset, so a
+struct field written twice was accepted. A file that relied on that now fails
+in the struct, as it does under `serde_yaml`;
+`.duplicate_keys(DuplicateKeys::LastWins)` keeps the last value in every
+target and always records the warning.
+
+`Document` has no target type, so under the preset it reads a repeated key as
+an error (`Y1013`), as for `Value`.
 
 ## Merge keys (`<<`)
 
@@ -547,7 +569,6 @@ occurring). Output-layout divergences are listed in
 | `tagged_scalar_value` | an untyped read (`Value`) keeps `!Square 2.0` as the tagged string; typed enums agree (`resolve_tagged_variant_content`) | a custom tag gives the schema no licence to resolve |
 | `enum_map_form` | oneyaml reads `Circle: {r: 1}`; `serde_yaml` needs `singleton_map` | reading more forms is compatible |
 | `empty_stream` | an empty stream has zero documents for the `Deserializer` iterator | YAML 1.2 §9.2 |
-| `duplicate_keys` | last wins (with a warning) in `Value` and structs | `Compat::serde_yaml()` sets `DuplicateKeys::LastWins`; oneyaml always warns about the duplicate |
 | `leading_zero_int` | `0644` is 644, not `"0644"` | YAML 1.2 Core §10.3.2 |
 | `signed_0o` | `-0o17` is a string | neither YAML 1.1 nor 1.2 |
 | `float_overflow` | `1e400` is infinity, not a string | Core float pattern |

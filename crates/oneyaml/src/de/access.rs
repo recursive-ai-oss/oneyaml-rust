@@ -16,6 +16,7 @@ use crate::construct::keys::{KeyRepr, KeySet, duplicate_at, key_text, on_duplica
 use crate::construct::scalar::is_merge_key;
 use crate::construct::{Ev, Node, Pull, Recording};
 use crate::error::Error;
+use oneyaml_core::DuplicateKeys;
 
 pub(crate) struct SeqAccess<'c, 'de, P> {
     core: &'c mut Core<'de, P>,
@@ -86,12 +87,15 @@ pub(crate) struct MapAccess<'c, 'de, P> {
     merging: bool,
     /// The merge sources read so far (created on the first `<<`).
     sources: Option<Box<MergeSources<'de>>>,
+    /// What a repeated key means in this mapping: the read's policy, or
+    /// `LastWins` where the target tolerates repeats.
+    policy: DuplicateKeys,
 }
 
 impl<'c, 'de, P: Pull<'de>> MapAccess<'c, 'de, P> {
     /// `merging`: the mapping streams with merge keys applied (see
     /// [`MergeSources`]).
-    pub(crate) fn new(core: &'c mut Core<'de, P>, merging: bool) -> Self {
+    pub(crate) fn new(core: &'c mut Core<'de, P>, merging: bool, policy: DuplicateKeys) -> Self {
         Self {
             core,
             keys: KeySet::default(),
@@ -101,6 +105,7 @@ impl<'c, 'de, P: Pull<'de>> MapAccess<'c, 'de, P> {
             done: false,
             merging,
             sources: None,
+            policy,
         }
     }
 
@@ -126,7 +131,7 @@ impl<'c, 'de, P: Pull<'de>> MapAccess<'c, 'de, P> {
         self.duplicate()?;
         self.done = true;
         self.core
-            .finish_mapping(&mut self.keys, self.merging, &mut self.sources)
+            .finish_mapping(&mut self.keys, self.merging, &mut self.sources, self.policy)
             .map(|_| ())
     }
 
@@ -159,7 +164,7 @@ impl<'c, 'de, P: Pull<'de>> MapAccess<'c, 'de, P> {
             None => "",
         };
         // A tolerated duplicate is recorded once its value is read.
-        let Err(dup) = on_duplicate(self.core.policy, text, first, *span) else {
+        let Err(dup) = on_duplicate(self.policy, text, first, *span) else {
             return Ok(());
         };
         let text = text.to_owned();
@@ -180,7 +185,7 @@ impl<'c, 'de, P: Pull<'de>> MapAccess<'c, 'de, P> {
             None => "",
         };
         if let Some(first) = self.keys.insert(repr, span) {
-            let policy = self.core.policy;
+            let policy = self.policy;
             duplicate_at(
                 &mut self.core.warnings,
                 policy,

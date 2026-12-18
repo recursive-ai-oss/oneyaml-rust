@@ -25,8 +25,18 @@ pub enum DuplicateKeys {
     #[default]
     Error,
     /// The last value wins, and a warning with a "first defined here" label
-    /// is **always** recorded. Part of [`Compat::serde_yaml()`].
+    /// is **always** recorded, in every kind of target.
     LastWins,
+    /// What `serde_yaml` does, so a migration reads the same files: a key
+    /// repeated in a `Value` or a `Mapping` is an error, and so is a field
+    /// written twice in a derived struct (serde's "duplicate field" error),
+    /// while a typed map (`HashMap`, `BTreeMap`) and content that is ignored
+    /// keep the last value, with the same warning as `LastWins`. Part of
+    /// [`Compat::serde_yaml()`].
+    ///
+    /// `Document` has no target type, so it reads a repeated key as an
+    /// error, as for `Value`.
+    SerdeYaml,
 }
 
 /// All input and output settings.
@@ -388,9 +398,11 @@ impl Default for Settings {
 pub struct Compat;
 
 impl Compat {
-    /// Behave like `serde_yaml` for migration: duplicate keys are tolerated
-    /// (last wins, with a warning), the YAML 1.1 integer forms `serde_yaml`
-    /// reads as integers are integers ([`Settings::yaml11_int_forms`]:
+    /// Behave like `serde_yaml` for migration: duplicate keys are read as
+    /// `serde_yaml` reads them ([`DuplicateKeys::SerdeYaml`]: an error in a
+    /// derived struct, a `Value` or a `Mapping`; the last value, with a
+    /// warning, in a typed map such as a `HashMap` and in ignored content),
+    /// the YAML 1.1 integer forms `serde_yaml` reads as integers are integers ([`Settings::yaml11_int_forms`]:
     /// `0b1010`, `-0x10`, `+0x10`), and output follows `serde_yaml`'s layout
     /// (non-indented sequences, [`Layout::SerdeYaml`]), and typed enums
     /// read and write newtype variants around numbers, bools, and nulls as
@@ -408,7 +420,7 @@ impl Compat {
     ///
     /// const COMPOSE: Settings = Compat::serde_yaml().merge_keys(true);
     ///
-    /// assert_eq!(COMPOSE.get_duplicate_keys(), DuplicateKeys::LastWins);
+    /// assert_eq!(COMPOSE.get_duplicate_keys(), DuplicateKeys::SerdeYaml);
     /// assert!(COMPOSE.get_yaml11_int_forms() && COMPOSE.get_merge_keys());
     /// assert_eq!(COMPOSE.get_emit().get_layout(), Layout::SerdeYaml);
     /// // Presets never change limits.
@@ -417,7 +429,7 @@ impl Compat {
     #[must_use]
     pub const fn serde_yaml() -> Settings {
         Settings::new()
-            .duplicate_keys(DuplicateKeys::LastWins)
+            .duplicate_keys(DuplicateKeys::SerdeYaml)
             // `serde_yaml` reads `0b…` and signed `0x…` as integers
             // (the compat differential); an existing named setting.
             .yaml11_int_forms(true)
@@ -469,9 +481,13 @@ mod tests {
     /// otherwise fails every duplicate with Y9000.
     #[test]
     fn duplicate_keys_variants_are_all_handled() {
-        for p in [DuplicateKeys::Error, DuplicateKeys::LastWins] {
+        for p in [
+            DuplicateKeys::Error,
+            DuplicateKeys::LastWins,
+            DuplicateKeys::SerdeYaml,
+        ] {
             match p {
-                DuplicateKeys::Error | DuplicateKeys::LastWins => {}
+                DuplicateKeys::Error | DuplicateKeys::LastWins | DuplicateKeys::SerdeYaml => {}
             }
         }
     }
@@ -531,7 +547,7 @@ mod tests {
     #[test]
     fn presets() {
         let s = Compat::serde_yaml();
-        assert_eq!(s.get_duplicate_keys(), DuplicateKeys::LastWins);
+        assert_eq!(s.get_duplicate_keys(), DuplicateKeys::SerdeYaml);
         assert_eq!(s.get_emit().get_layout(), Layout::SerdeYaml);
         assert!(!s.get_emit().get_indent_sequences());
         assert!(!s.get_merge_keys() && !s.get_lenient_inline_colons());

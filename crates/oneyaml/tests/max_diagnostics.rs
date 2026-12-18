@@ -39,7 +39,9 @@ fn orphans(n: usize) -> String {
 }
 
 fn last_wins(limits: Limits) -> Settings {
-    Compat::serde_yaml().limits(limits)
+    Compat::serde_yaml()
+        .duplicate_keys(oneyaml::DuplicateKeys::LastWins)
+        .limits(limits)
 }
 
 fn lenient(limits: Limits) -> Settings {

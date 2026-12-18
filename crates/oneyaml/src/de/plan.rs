@@ -2519,12 +2519,16 @@ mod tests {
             .stack_size(64 * 1024 * 1024)
             .spawn(|| {
                 let width = 20usize;
-                let lastwins = Compat::serde_yaml();
+                let lastwins =
+                    Settings::new().duplicate_keys(oneyaml_core::DuplicateKeys::LastWins);
+                let serde_yaml = Compat::serde_yaml();
                 let merge = Settings::new().merge_keys(true);
                 for depth in [1usize, 10, 60, 120] {
                     let events = depth.saturating_mul(width.saturating_mul(2).saturating_add(1));
                     assert_eq!(planned(&nested(width, depth), &lastwins), events);
                     assert_eq!(planned(&nested(width, depth), &merge), 0);
+                    // The serde_yaml preset hands repeats on as they come: nothing is buffered.
+                    assert_eq!(planned(&nested(width, depth), &serde_yaml), 0);
                     // `{m: d}`: four events per level.
                     let src = nested_merging(width, depth);
                     assert_eq!(planned(&src, &merge), 4 * depth, "depth {depth}");

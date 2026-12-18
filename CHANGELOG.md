@@ -19,10 +19,29 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 
 ### Added
 
+- `DuplicateKeys::SerdeYaml`: repeated mapping keys as `serde_yaml` reads
+  them. A repeated key is an error in a `Value`, a `Mapping` and a derived
+  struct (serde's "duplicate field" error for a field written twice); a typed
+  map (`HashMap`, `BTreeMap`) keeps the last value, and a key the target
+  ignores is not checked, each with the `Y1014` warning. `Document` reads a
+  repeated key as an error under it, as `Value` does.
+
 - `MappingRef::is_indexed`: whether a mapping's lookup index is built now. It
   never builds one.
 - `oneyaml-syntax`: `SyntaxTree::text`, the tree's text as `emit` gives it,
   borrowed when the tree was not edited.
+
+### Fixed
+
+- `Compat::serde_yaml()` accepted a struct field written twice
+  (`window_size: 10` then `window_size: 20`) and a repeated key in a
+  `Value`, where `serde_yaml` refuses both. The preset now uses
+  `DuplicateKeys::SerdeYaml`; typed maps still keep the last value, as
+  before. `DuplicateKeys::Error` (the default) and `DuplicateKeys::LastWins`
+  are unchanged. A file with a repeated field or `Value` key that was read
+  with the preset now fails to read;
+  `Compat::serde_yaml().duplicate_keys(DuplicateKeys::LastWins)` restores the
+  old reading.
 
 ### Performance
 

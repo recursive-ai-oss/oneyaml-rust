@@ -308,7 +308,7 @@ fn duplicate_keys() {
     assert_eq!(v, yaml("? {b: 2, a: 1}\n: y\n"));
     // Compat: last wins (first position), always with a warning.
     for s in [
-        Compat::serde_yaml(),
+        Compat::serde_yaml().duplicate_keys(oneyaml::DuplicateKeys::LastWins),
         Settings::new().duplicate_keys(DuplicateKeys::LastWins),
     ] {
         let (v, w): (Value, _) = from_str_with_diagnostics(src, &s).unwrap();

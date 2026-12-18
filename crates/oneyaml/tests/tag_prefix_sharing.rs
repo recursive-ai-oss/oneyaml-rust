@@ -291,7 +291,11 @@ fn differently_spelled_keys_are_duplicates() {
         let e = Document::parse(src).unwrap_err();
         assert_eq!(e.code(), code::DUPLICATE_KEY, "{src:?}");
         // Last wins: one entry.
-        let v: Value = from_str_with(src, &Compat::serde_yaml()).unwrap();
+        let v: Value = from_str_with(
+            src,
+            &Compat::serde_yaml().duplicate_keys(oneyaml::DuplicateKeys::LastWins),
+        )
+        .unwrap();
         assert_eq!(v.as_mapping().unwrap().len(), 1, "{src:?}");
     }
     // Not equal: no duplicate.
@@ -313,7 +317,9 @@ fn duplicate_spellings_do_not_compare_the_prefix_per_use() {
         }
         s
     };
-    let lw = Compat::serde_yaml().limits(Limits::untrusted().max_document_size(8 << 20));
+    let lw = Compat::serde_yaml()
+        .duplicate_keys(oneyaml::DuplicateKeys::LastWins)
+        .limits(Limits::untrusted().max_document_size(8 << 20));
     let (small, large) = (src(2_000), src(20_000));
     let a = best(|| {
         assert_eq!(

@@ -36,11 +36,18 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
     pub(crate) fn skip_node(&mut self) -> Result<(), Error> {
         let first = self.src.next()?;
         if !self.src.last_planned {
+            // Ignored content is not read into anything, so under
+            // `DuplicateKeys::SerdeYaml` repeats in it are tolerated.
+            let policy = if self.lenient {
+                DuplicateKeys::LastWins
+            } else {
+                self.policy
+            };
             return super::plan::check_node(
                 &mut self.src,
                 first,
                 self.resolver,
-                self.policy,
+                policy,
                 &mut self.warnings,
                 &mut self.scratch,
             );
@@ -229,6 +236,9 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
         }
         let visit = match (kind, hint) {
             (CollectionKind::Sequence, Hint::Any | Hint::Seq) => Self::visit_sequence,
+            (CollectionKind::Mapping, Hint::Any | Hint::Map) if self.lenient => {
+                Self::visit_mapping_lenient
+            }
             (CollectionKind::Mapping, Hint::Any | Hint::Map) => Self::visit_mapping,
             (CollectionKind::Mapping, Hint::Enum(_)) => Self::visit_map_enum,
             (CollectionKind::Sequence, _) => {
@@ -379,15 +389,30 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
         Ok(())
     }
 
+    /// A mapping read by a target that tolerates repeated keys
+    /// (`DuplicateKeys::SerdeYaml`): the entries go to the visitor as they
+    /// come (a typed map keeps the last), each repeat recorded as a warning.
+    fn visit_mapping_lenient<V: Visitor<'de>>(&mut self, v: V) -> Result<V::Value, Error> {
+        self.visit_mapping_with(v, DuplicateKeys::LastWins)
+    }
+
     fn visit_mapping<V: Visitor<'de>>(&mut self, v: V) -> Result<V::Value, Error> {
-        let merging = if self.policy == DuplicateKeys::LastWins {
+        self.visit_mapping_with(v, self.policy)
+    }
+
+    fn visit_mapping_with<V: Visitor<'de>>(
+        &mut self,
+        v: V,
+        policy: DuplicateKeys,
+    ) -> Result<V::Value, Error> {
+        let merging = if policy == DuplicateKeys::LastWins && !self.lenient {
             self.plan_mapping()?;
             false
         } else {
             // Planned output has no `<<` left.
             self.resolver.merge_keys() && !self.src.last_planned
         };
-        let mut access = MapAccess::new(self, merging);
+        let mut access = MapAccess::new(self, merging, policy);
         match v.visit_map(&mut access) {
             // The visitor stopped before the end: the rest is ignored,
             // checked as the builder checks it (duplicates of the keys read
@@ -420,6 +445,7 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
         keys: &mut KeySet<'de>,
         merging: bool,
         sources: &mut Option<Box<MergeSources<'de>>>,
+        policy: DuplicateKeys,
     ) -> Result<usize, Error> {
         self.check_unpoisoned()?;
         let mut entries = 0usize;
@@ -462,7 +488,6 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
             self.skip_node().map_err(|e| e.in_key(&text))?;
             entries = entries.saturating_add(1);
             if let Some(first) = keys.insert(repr, span) {
-                let policy = self.policy;
                 duplicate_at(&mut self.warnings, policy, replayed, || text, first, span)?;
             }
         }
@@ -507,7 +532,7 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
                     self.src.next()?;
                     return Ok(value);
                 }
-                let entries = self.finish_mapping(&mut keys, false, &mut None)?;
+                let entries = self.finish_mapping(&mut keys, false, &mut None, self.policy)?;
                 // A variant key left unread (a collection, refused and
                 // ignored) is one of these entries: a single one is the
                 // whole mapping, as `from_value` counts it.
@@ -526,8 +551,10 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
                     Some(name) => self
                         .skip_node()
                         .map_err(|e| e.in_key(&name))
-                        .and_then(|()| self.finish_mapping(&mut keys, false, &mut None)),
-                    None => self.finish_mapping(&mut keys, false, &mut None),
+                        .and_then(|()| {
+                            self.finish_mapping(&mut keys, false, &mut None, self.policy)
+                        }),
+                    None => self.finish_mapping(&mut keys, false, &mut None, self.policy),
                 };
                 match rest {
                     Ok(_) => Err(e),

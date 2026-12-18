@@ -277,7 +277,14 @@ pub(crate) fn level_of(level: usize) -> Option<NonZeroU32> {
 pub(crate) struct Core<'de, P> {
     src: Src<'de, P>,
     resolver: Resolver,
+    /// The duplicate-key policy of strict reads. `DuplicateKeys::SerdeYaml`
+    /// reads as `Error` here; its tolerant places are `lenient`.
     policy: DuplicateKeys,
+    /// `DuplicateKeys::SerdeYaml`: a mapping read through a visitor and
+    /// ignored content hand repeated keys on (a typed map keeps the last, a
+    /// derived struct refuses its own field twice), each with a warning;
+    /// `Value`s refuse them.
+    lenient: bool,
     warnings: crate::diag_cap::Capped,
     /// Collections currently being visited through the target type's own
     /// `Deserialize` impls (the native-stack recursion).
@@ -314,7 +321,11 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
                 poisoned: None,
             },
             resolver: Resolver::new(settings),
-            policy: settings.get_duplicate_keys(),
+            policy: match settings.get_duplicate_keys() {
+                DuplicateKeys::SerdeYaml => DuplicateKeys::Error,
+                p => p,
+            },
+            lenient: settings.get_duplicate_keys() == DuplicateKeys::SerdeYaml,
             warnings: crate::diag_cap::Capped::new(settings.get_limits()),
             typed_depth: 0,
             max_typed_depth: settings.get_limits().get_max_typed_depth(),

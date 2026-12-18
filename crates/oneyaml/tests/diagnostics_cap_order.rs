@@ -16,13 +16,17 @@ fn alias_replayed_warnings_keep_the_capped_prefix_in_order() {
     let src = "a: &a {x: 1, x: 2}\nd: 1\nd: {y: 1, y: 2, z: 1, z: 2}\nb: *a\n";
     let full = oneyaml::from_str_with_diagnostics::<Value>(
         src,
-        &Compat::serde_yaml().limits(Limits::default().max_diagnostics(usize::MAX)),
+        &Compat::serde_yaml()
+            .duplicate_keys(oneyaml::DuplicateKeys::LastWins)
+            .limits(Limits::default().max_diagnostics(usize::MAX)),
     )
     .unwrap()
     .1;
     assert_eq!(full.len(), 4, "{full:?}");
     for limit in [0usize, 1, 2, 3] {
-        let s = Compat::serde_yaml().limits(Limits::default().max_diagnostics(limit));
+        let s = Compat::serde_yaml()
+            .duplicate_keys(oneyaml::DuplicateKeys::LastWins)
+            .limits(Limits::default().max_diagnostics(limit));
         let (_, w) = oneyaml::from_str_with_diagnostics::<Value>(src, &s).unwrap();
         let key = |d: &oneyaml::Diagnostic| (d.code, d.primary.span, d.message.clone());
         let kept: Vec<_> = w[..limit].iter().map(key).collect();

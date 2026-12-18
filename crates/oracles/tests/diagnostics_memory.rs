@@ -3,7 +3,7 @@
 //! `max_diagnostics` × a diagnostic's size plus O(input), at 1× and 10×,
 //! under `Limits::default()` and `Limits::untrusted()`; and paths that
 //! discard warnings build at most 16. Without the cap, duplicate-key warnings
-//! (`Compat::serde_yaml()`) took 2.4 GB for 15 MB of input, and so did
+//! (`DuplicateKeys::LastWins`) took 2.4 GB for 15 MB of input, and so did
 //! `from_str`, which drops them.
 //!
 //! Measured per thread with `allocation-counter` (an `unsafe impl
@@ -95,9 +95,11 @@ fn triggers_peak_within_the_cap_plus_the_input() {
             let check = |what: &str, input: usize, bytes: u64| {
                 check_with(what, input, n as u64, PER_INPUT_BYTE, bytes);
             };
-            // Duplicate keys under LastWins (Compat::serde_yaml()).
+            // Duplicate keys under LastWins.
             let src = dups(n);
-            let s = Compat::serde_yaml().limits(profile.clone());
+            let s = Compat::serde_yaml()
+                .duplicate_keys(oneyaml::DuplicateKeys::LastWins)
+                .limits(profile.clone());
             check(
                 "dups from_str",
                 src.len(),
@@ -239,7 +241,7 @@ fn allocations(f: impl Fn()) -> u64 {
 /// label, help), so a regression is tens of thousands of allocations.
 #[test]
 fn discarding_paths_build_at_most_sixteen_warnings() {
-    let s = Compat::serde_yaml();
+    let s = Compat::serde_yaml().duplicate_keys(oneyaml::DuplicateKeys::LastWins);
     let few = dups(20);
     let many = dups(10_000);
     let typed = |src: &str| {

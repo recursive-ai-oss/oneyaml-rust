@@ -63,7 +63,7 @@ use serde::Deserialize;
 const DIVERGENCES: &[(&str, &str, &str)] = &[
     // serde_yaml_ng refuses spec-valid YAML 1.2 (libyaml is a YAML 1.1
     // parser with known gaps; the suite marks each of these valid).
-    ("2JQS", "v,j,s", "rejects_valid"),
+    ("2JQS", "j", "rejects_valid"),
     ("2LFX", "v,j,s", "rejects_valid"),
     ("2SXE", "v,j,s", "rejects_valid"),
     ("4ABK", "v,j,s", "rejects_valid"),
@@ -170,13 +170,6 @@ const DIVERGENCES: &[(&str, &str, &str)] = &[
     ("mig:comment-only", "s", "empty_stream"),
     ("mig:empty-document", "s", "empty_stream"),
     // Scalars and keys.
-    ("X38W", "v,s", "duplicate_keys"),
-    (
-        "mig:config-duplicate-keys",
-        "v,s,t:AppConfig",
-        "duplicate_keys",
-    ),
-    ("mig:config-duplicate-map-keys", "v,s", "duplicate_keys"),
     ("mig:config-octal", "v,j,s,t:AppConfig", "leading_zero_int"),
     ("mig:config-int-keys", "v,s,t:IntKeys", "leading_zero_int"),
     ("mig:yaml-1-1-directive", "v,j,s", "leading_zero_int"),
@@ -276,11 +269,6 @@ const REASONS: &[(&str, &str)] = &[
         "a stream with no document (empty, or only comments) has zero documents (YAML 1.2 \
          \u{a7}9.2, suite AVM7); serde_yaml_ng's `Deserializer` yields one null document. Single \
          document reads (`from_str`) agree: both give null",
-    ),
-    (
-        "duplicate_keys",
-        "`Compat::serde_yaml()` reads duplicate keys last-wins with a warning; \
-         serde_yaml_ng refuses them in `Value` and structs (its typed maps keep the last)",
     ),
     (
         "leading_zero_int",
@@ -895,17 +883,6 @@ fn check_shape(reason: &str, s: &Source, bad: &[&Obs]) -> Result<(), String> {
                 .any(|o| o.target != "s" || !ok(&o.ours).is_empty() || ok(&o.theirs) != "~")
             {
                 return fail("not zero documents (ours) vs one null (theirs)");
-            }
-        }
-        "duplicate_keys" => {
-            let dup = oneyaml::from_str::<oneyaml::Value>(&s.src).map_err(|e| e.code());
-            if dup != Err(oneyaml::code::DUPLICATE_KEY) {
-                return Err(format!(
-                    "default settings do not refuse a duplicate: {dup:?}"
-                ));
-            }
-            if !bad.iter().all(refuses) {
-                return fail("not every target is ours Ok / theirs Err");
             }
         }
         "leading_zero_int" => {

@@ -83,7 +83,10 @@ fn settings() -> Vec<(&'static str, Settings)> {
             "last-wins",
             Settings::new().duplicate_keys(DuplicateKeys::LastWins),
         ),
-        ("serde_yaml", Compat::serde_yaml()),
+        (
+            "serde_yaml",
+            Compat::serde_yaml().duplicate_keys(oneyaml::DuplicateKeys::LastWins),
+        ),
         ("json", Settings::new().schema(Schema::Json)),
     ]
 }

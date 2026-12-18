@@ -246,7 +246,7 @@ error[Y1013]: duplicate key `a`
 4 | a: 4
   | ^
   |
-  = help: remove one of the entries, or use DuplicateKeys::LastWins (Compat::serde_yaml()) to keep the last value
+  = help: remove one of the entries, or use DuplicateKeys::LastWins to keep the last value
 === range_schema_warning
 # input "%YAML 1.1\n---\na: yes\n"
 # utf16 0:9

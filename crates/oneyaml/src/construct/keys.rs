@@ -62,7 +62,10 @@ pub(crate) fn on_duplicate(
             dup,
         )
         .with_secondary(first_label)),
-        DuplicateKeys::Error => Err(Error::new(
+        // `SerdeYaml` tolerates repeats only where a typed map or ignored
+        // content reads them, which the serde reader decides before it gets
+        // here; everywhere else (`Value`, `Document`) it is `Error`.
+        DuplicateKeys::Error | DuplicateKeys::SerdeYaml => Err(Error::new(
             code::DUPLICATE_KEY,
             format!("duplicate key `{key}`"),
             Some(dup),
@@ -70,7 +73,7 @@ pub(crate) fn on_duplicate(
         .with_secondary(first_label)
         .with_help(
             "remove one of the entries, or use DuplicateKeys::LastWins \
-             (Compat::serde_yaml()) to keep the last value",
+             to keep the last value",
         )),
         // `DuplicateKeys` is `#[non_exhaustive]` in `-core`, so a wildcard is
         // required. A policy added there without handling here must never be
