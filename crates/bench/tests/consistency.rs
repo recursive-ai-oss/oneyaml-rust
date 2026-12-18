@@ -461,6 +461,28 @@ fn check_typed_map(name: &str, src: &str, s: &Settings, doc: &Document, expected
     let root_is_map = doc.root().is_some_and(|r| {
         r.resolved().kind() == NodeKind::Mapping && r.resolved().tag().unwrap().is_none()
     });
+    // `DuplicateKeys::SerdeYaml` reads a typed map as `serde_yaml` does: a
+    // key repeated in the map itself is not an error (the last value wins), while
+    // the `Value` read refuses it. So where the `Value` read's first error is a
+    // repeated key, the typed read must agree with the same read under
+    // `LastWins` (the map's own repeats tolerated; its keys and values are
+    // `Value`s, which still refuse repeats of their own, and then the code is
+    // `Y1013` again).
+    if s.get_duplicate_keys() == oneyaml::DuplicateKeys::SerdeYaml
+        && *expected == Err(oneyaml::code::DUPLICATE_KEY)
+    {
+        let last = from_str_with::<std::collections::HashMap<Value, Value>>(
+            src,
+            &s.clone().duplicate_keys(oneyaml::DuplicateKeys::LastWins),
+        )
+        .map(|m| Value::Mapping(m.into_iter().collect()))
+        .map_err(|e| e.code());
+        assert!(
+            typed == last || typed == Err(oneyaml::code::DUPLICATE_KEY),
+            "(3) typed map under SerdeYaml {name}: {src:?}: {typed:?} vs {last:?}"
+        );
+        return;
+    }
     match (&typed, expected) {
         (Ok(m), Ok(v)) => {
             let v = v.untag_ref();

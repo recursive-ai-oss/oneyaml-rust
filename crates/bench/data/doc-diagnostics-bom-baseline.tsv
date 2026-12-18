@@ -5,11 +5,12 @@
 # Re-recorded later: the groups holding a reworded Y0005, Y0007, Y0011 or Y0017 message. Only those diagnostics changed (their message, and for some their label, help and fix), checked item by item against the previous release with ONEYAML_DOC_DUMP
 # Re-recorded later: every group of every setting, after an item-by-item ONEYAML_DOC_DUMP comparison with the previous release. Only these changed: the start of the primary label (the first character that cannot belong), the document that owns a diagnostic when content follows a plain root (it stays in the open document), Y0033 for a second %YAML (was Y1004), a tab-only line after a block scalar (no longer an error), and inputs that are now refused (a flow collection glued to a key or property, a verbatim tag that is not a URI, a second anchor, a bad escape) or refused with a different first error; properties on their own line before a key (reported where the key starts), a closing quote at the margin of a nested scalar (reported at the start of that line), and a comment character that cannot be printed (Y0034)
 # Re-recorded later: an undeclared tag handle is now Y0035 (was Y1005); no other diagnostic, label or position changed, checked item by item against the previous release with ONEYAML_DOC_DUMP
-mutations-bom/default	82	943f48cb251d1c4c
-mutations-bom/merge_keys	93	699b0d9486e253aa
+# Re-recorded later: the `Y1013` help no longer names `Compat::serde_yaml()` (every group holding a duplicate-key error), and under `Compat::serde_yaml()` (the serde_yaml groups) a repeated key is an error (`Y1013`) where it was a `Y1014` warning. Checked item by item against the previous release with ONEYAML_DOC_DUMP: every other item is byte-identical
+mutations-bom/default	82	4bb3236261600474
+mutations-bom/merge_keys	93	fa80c5dab019f31b
 mutations-bom/last_wins	83	21be923825b7843d
 mutations-bom/json	111	a15d3ee651242d55
-mutations-bom/failsafe	98	deec56c800669e8a
-mutations-bom/yaml_1_1	98	a5277f3d94ea93eb
-mutations-bom/serde_yaml	93	a8d4760ad7eb97c0
-mutations-bom/honor_lenient	99	c358a87cd9b868d0
+mutations-bom/failsafe	98	cee818a39cff740b
+mutations-bom/yaml_1_1	98	1fff42a561126d41
+mutations-bom/serde_yaml	93	4e15d8b3882c0db9
+mutations-bom/honor_lenient	99	3fe5a81aa0fc5aed
