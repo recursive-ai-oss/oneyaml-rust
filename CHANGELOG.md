@@ -10,30 +10,38 @@ default output bytes change only to fix incorrect output or to follow the
 documented edit and quoting rules, and every such change is listed in the
 release's *Upgrading* notes. Breaking changes are flagged **Breaking**; an
 MSRV change is always announced here (the MSRV policy is in the
-[README](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/crates/oneyaml/README.md#minimum-supported-rust-version)).
+[README](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/crates/oneyaml/README.md#minimum-supported-rust-version)).
 
 Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
-[migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/migrating-from-serde-yaml.md).
+[migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/migrating-from-serde-yaml.md).
 
 ## Unreleased
+
+## 1.3.1 — 2026-12-22
+
+`oneyaml` 1.3.1 and `oneyaml-core` 1.3.1; `oneyaml-syntax` stays at 0.2.1.
+MSRV unchanged (Rust 1.85). A speed fix only: the API, what is read and the
+bytes written are the same as in 1.3.0.
 
 ### Fixed
 
 - Reading after an edit was much slower in 1.3.0 than in 1.2.0 for wide
-  collections (64 items, or 32 entries, or more): the first few reads each
-  walked the collection. A sequence, and a mapping of long entries, are
-  indexed on the first lookup again. A mapping of short entries (about 64
-  bytes a key or value or less) is walked once and indexed on its next
-  lookup. Edit scripts on large lists and Helm-style values files are faster
-  too.
-- A patch refused after looking keys up could leave a wide mapping to be
-  walked again by every round of reads and refused patches, never keeping its
-  index.
-- The cost, compared with 1.3.0: a single edit, read by position or `len` of
-  a long sequence or a mapping of long entries goes back to what it cost in
-  1.2.0. So does anything that looks a wide mapping of short entries up twice
-  or more, such as an edit script with two edits of a large flat mapping. A
-  single edit of an existing key there stays as cheap as in 1.3.0.
+  collections (a sequence of 64 items or more, a mapping of 32 entries or
+  more): the first few reads each walked the whole collection. Sequences and
+  mappings of long entries are indexed on the first lookup again. A mapping
+  of short entries (a key or value of about 64 bytes or less) is walked once
+  and indexed on its next lookup.
+- A refused patch could make a document forget that it had already walked a
+  wide mapping, so a program that kept reading and having patches refused
+  walked it again every round.
+
+### Changed
+
+- Some of what 1.3.0 made cheaper costs what it did in 1.2.0 again: a single
+  edit, read by position or `len` of a long sequence or of a wide mapping of
+  long entries, and two or more lookups or edits in a wide mapping of short
+  entries. One edit of an existing key in a wide mapping of short entries
+  stays as cheap as in 1.3.0.
 
 ## 1.3.0 — 2026-12-18
 
@@ -454,7 +462,7 @@ point at the character that cannot belong.
   (checked over the whole yaml-test-suite, the fuzz corpora and CRLF, CR,
   byte-order-mark and trailing-space variants of them, under four settings).
   In the benchmark tables of
-  [`docs/performance.md`](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/performance.md)
+  [`docs/performance.md`](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/performance.md)
   (CPU instructions counted by valgrind, not wall-clock time; 1.2.0 against
   the 1.1.0 tables), every parse row needs fewer instructions: block scalars
   54% fewer, long scalars 52%, Helm values 41%, comment runs 39%, deeply
@@ -487,7 +495,7 @@ after `cargo update`.
   `from_reader`, `Document` and node reads) for a plain, untagged word
   under the default Core schema; `from_value` keeps the plain
   `invalid type` message, as a `Value` records no source style. The
-  [migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/migrating-from-serde-yaml.md#yaml-11-behaviours)
+  [migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/migrating-from-serde-yaml.md#yaml-11-behaviours)
   shows the new message for `debug: yes` read into a `bool`.
 - Clearer plain messages for parse errors whose old one-line form hid
   the likely cause; codes and spans are unchanged:
@@ -515,7 +523,7 @@ after `cargo update`.
   reads, serde writes, `Document` parsing and an edit script, with each
   group's range and the number of workloads where oneyaml is slower; its
   alt text carries every number it shows. Under it is one link to
-  [Results at a glance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/performance.md#results-at-a-glance)
+  [Results at a glance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/performance.md#results-at-a-glance)
   in `docs/performance.md`, which now holds the full chart and the
   tables: both libraries' instruction counts, the instruction ratio, a
   wall-clock “× faster” column from the measured medians, a note naming
@@ -591,7 +599,7 @@ never disagree about what a file means.
   comments included, byte for byte, and lays out new content like its
   neighbours.
 - **Comments**: every comment has an owner set by a numbered
-  [rulebook](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/comment-attachment.md);
+  [rulebook](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/comment-attachment.md);
   edits move comments with their owner, and `explain_comment` says which
   rule decided.
 - **Anchors and aliases** in edits: editing an anchored node is seen
@@ -619,6 +627,6 @@ never disagree about what a file means.
   tree underneath, for tooling.
 
 Evidence for these claims:
-[yaml-test-suite conformance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/conformance.md),
-[performance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/docs/performance.md)
-and [fuzzing](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.0/crates/fuzz/README.md).
+[yaml-test-suite conformance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/conformance.md),
+[performance](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/docs/performance.md)
+and [fuzzing](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.3.1/crates/fuzz/README.md).
