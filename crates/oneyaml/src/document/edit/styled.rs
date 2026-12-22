@@ -96,8 +96,9 @@ impl NodeMut<'_> {
     ///
     /// The entry must be new: unlike [`NodeMut::insert`], which replaces
     /// the value of an existing key where it stands, a key this mapping
-    /// already has an entry for is refused, because the position asked for
-    /// could not be honoured. A key that is only merged in (`<<`) gets an
+    /// already has an entry for is refused with [`EditError::KeyExists`]
+    /// and nothing changes, because the position asked for could not be
+    /// honoured. A key that is only merged in (`<<`) gets an
     /// own, shadowing entry. To move an entry use [`NodeMut::move_entry`].
     ///
     /// ```
@@ -260,6 +261,14 @@ impl NodeMut<'_> {
 }
 
 impl Document {
+    /// Whether the styles of the edit in progress call for the document's
+    /// layout.
+    pub(super) fn styles_need_layout(&self) -> bool {
+        self.styles
+            .as_deref()
+            .is_some_and(StyleRequest::needs_layout)
+    }
+
     /// The style asked for the value of the edit in progress.
     pub(super) fn root_style(&self) -> Option<super::super::style::NodeStyle> {
         self.styles.as_deref().and_then(StyleRequest::root)
@@ -316,7 +325,7 @@ fn node_at<'d>(node: NodeRef<'d>, path: &Path) -> Option<NodeRef<'d>> {
         .iter()
         .try_fold(node, |n, segment| match segment {
             PathSegment::Index(i) => match n.as_mapping() {
-                Some(m) => m.get(&Value::from(u64::try_from(*i).ok()?)),
+                Some(m) => m.get(Value::from(u64::try_from(*i).ok()?)),
                 None => n.get_index(*i),
             },
             PathSegment::Key(k) => n.get(k.as_str()).or_else(|| n.get(&typed_key(k)?)),

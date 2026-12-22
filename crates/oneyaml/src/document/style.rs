@@ -13,7 +13,8 @@ use crate::value::Value;
 ///
 /// The scalar styles apply to strings, [`Block`](NodeStyle::Block) and
 /// [`Flow`](NodeStyle::Flow) to sequences and mappings. A style is a
-/// request, never a change of meaning:
+/// request: it never changes the value written, and a style that cannot
+/// hold the value falls back to one that can. It is never an error.
 ///
 /// - a scalar style that cannot hold the string (or cannot be written where
 ///   the string goes) falls back to the nearest one that can: plain to
@@ -126,6 +127,14 @@ impl StyleRequest {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
+    }
+
+    /// Whether writing as asked can need the document's indentation: a block
+    /// scalar, which a value alone need not call for.
+    pub(crate) fn needs_layout(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|(_, s)| matches!(s, NodeStyle::Literal | NodeStyle::Folded))
     }
 
     /// The style asked for the value itself.

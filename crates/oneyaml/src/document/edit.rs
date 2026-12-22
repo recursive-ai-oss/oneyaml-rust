@@ -2869,7 +2869,7 @@ impl Document {
             let anchor = node_props(n, v);
             let context = n.parent().filter(|p| Coll::of(*p).is_some());
             // A requested style can need the document's layout.
-            let layout = wants_layout(v) || self.styles.is_some();
+            let layout = wants_layout(v) || self.styles_need_layout();
             let render = self.render(context, flat, layout)?;
             // A string set over an existing node is quoted when the
             // document's own schema reads it as another type, not whenever
@@ -3331,7 +3331,7 @@ impl Document {
         } else {
             (None, None)
         };
-        let layout = layout_wanted(payload) || self.styles.is_some();
+        let layout = layout_wanted(payload) || self.styles_need_layout();
         let render = self.render(Some(coll), flat, layout)?;
         let render = render.with_quotes(key_quote, value_quote);
         let flow = kind.is_flow();

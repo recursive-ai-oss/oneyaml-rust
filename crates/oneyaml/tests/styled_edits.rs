@@ -136,8 +136,6 @@ fn each_scalar_style_on_each_edit() {
         let at = edited("z: 0\n", |r| {
             r.insert_entry_at_styled(0, "k", text, style).unwrap();
         });
-        // A kept scalar's trailing lines would run into the next entry
-        // only if they were not its own.
         assert_eq!(at, format!("{want}z: 0\n"), "{style:?} {text:?}");
         let item = want.replacen("k:", "-", 1);
         let push = edited("- 0\n", |r| {
@@ -173,7 +171,11 @@ fn every_string_in_every_style_and_place() {
         for text in STRINGS {
             for style in STYLES {
                 let mut doc = parse(src);
-                let done = doc.get_path_mut(at).unwrap().set_styled(text, style);
+                let done = doc
+                    .get_path_mut(at)
+                    .unwrap()
+                    .set_styled(text, style)
+                    .map(drop);
                 let out = doc.to_string();
                 if let Err(e) = done {
                     panic!("{src:?} {text:?} {style:?}: {e}");
@@ -183,10 +185,19 @@ fn every_string_in_every_style_and_place() {
                     Some(&Value::from(*text)),
                     "{src:?} {text:?} {style:?} -> {out:?}"
                 );
-                // Only the node's own text changed.
-                let mut same = parse(&out);
-                same.get_path_mut(at).unwrap().set("old").unwrap();
-                assert_eq!(value(&same).get_path_value(at), Some(&Value::from("old")));
+                // Only the node's own text changed: what is before and
+                // after it is as it was.
+                let span = parse(src).get_path(at).unwrap().span();
+                let head = src[..span.start].trim_end_matches([' ', '\n']);
+                let tail = src[span.end..].trim_start_matches('\n');
+                // (A block scalar written over a commented line takes the
+                // comment to its header.)
+                let tail = tail.strip_prefix(" # c").unwrap_or(tail);
+                assert!(
+                    out.starts_with(head),
+                    "{src:?} {text:?} {style:?} -> {out:?}"
+                );
+                assert!(out.ends_with(tail), "{src:?} {text:?} {style:?} -> {out:?}");
             }
         }
     }
@@ -287,19 +298,12 @@ fn nodes_inside_a_value() {
         .at(path!["env", "A"], NodeStyle::DoubleQuoted)
         .at(path![80], NodeStyle::SingleQuoted)
         .at(path!["absent", 3], NodeStyle::Flow);
-    let want = "cmds:\n    - |-\n      one\n    - >\n      two\n\n      more\n  env: {A: \"x\"}\n  80: 'y'\n";
+    let want = "a: 0\nk:\n  cmds:\n    - |-\n      one\n    - >\n      two\n\n      more\n  env: {A: \"x\"}\n  80: 'y'\n";
     let out = edited("a: 0\n", |r| {
         r.insert_styled("k", &v, styles.clone()).unwrap();
     });
     assert_eq!(read(&out).get("k"), Some(&v), "{out:?}");
-    assert!(
-        out.contains("env: {A: \"x\"}") && out.contains("80: 'y'"),
-        "{out:?}"
-    );
-    assert!(
-        out.contains("- |-") && out.contains("- >"),
-        "{out:?}; like {want:?}"
-    );
+    assert_eq!(out, want);
     // Inside a flow collection block scalars become quoted text.
     let flow = edited("[]\n", |r| {
         r.push_styled(&v, styles.clone()).unwrap();
@@ -409,19 +413,12 @@ fn inserting_at_a_position() {
         root.insert_entry_at(0, Value::Sequence(Vec::new().into()), 3),
         Err(EditError::Unsupported { .. })
     ));
-    let id = root.id();
     assert_eq!(doc.to_string(), src);
     let mut list = parse("- 1\n");
     assert!(matches!(
         list.root_mut().unwrap().insert_entry_at(0, "k", 1),
         Err(EditError::NotAMapping { .. })
     ));
-    assert!(
-        matches!(
-            list.node_mut(id),
-            Err(EditError::StaleNode | EditError::WrongDocument)
-        ) || list.node_mut(id).is_ok()
-    );
 }
 
 /// A small generator with a fixed seed.
@@ -601,7 +598,7 @@ fn generated_documents_values_and_styles() {
                         .as_mapping()
                         .unwrap()
                         .iter()
-                        .map(|(k, _)| Value::from(k.as_str().unwrap()))
+                        .map(|(k, _)| Value::from(k.text().into_owned()))
                         .collect();
                     assert_eq!(keys, order, "{what}");
                 }
@@ -626,42 +623,237 @@ fn generated_documents_values_and_styles() {
             // (An empty collection is filled between its brackets.)
             assert!(only_inserted(&src, &out), "{what} -> {out:?}");
         } else {
-            let head = src[..span.start()].trim_end_matches([' ', '\n']);
-            let tail = src[span.end()..].trim_start_matches('\n');
+            let head = src[..span.start].trim_end_matches([' ', '\n']);
+            let tail = src[span.end..].trim_start_matches('\n');
             assert!(out.starts_with(head), "{what} -> {out:?}");
             assert!(out.ends_with(tail), "{what} -> {out:?}");
         }
     }
-    assert!(done > rounds * 9 / 10, "{done} done, {refused} refused");
+    assert_eq!((done, refused), (rounds, 0));
+}
+
+/// The steps of each edit on a document of `entries` entries: styled when
+/// `styled`, else the plain edit writing the same kind of text.
+fn edit_steps(entries: usize, styled: bool) -> Vec<u64> {
+    let style = |s: NodeStyle| {
+        if styled {
+            s.into()
+        } else {
+            StyleRequest::new()
+        }
+    };
+    let src: String = (0..entries).map(|i| format!("k{i}: [a, b]\n")).collect();
+    let src = format!("{src}list:\n- a\n- b\n");
+    let mut doc = parse(&src);
+    // The first edit builds what later ones reuse.
+    doc.get_mut("list").unwrap().push("c").unwrap();
+    let mut steps = Vec::new();
+    // Lookups are not counted: the handle is taken first.
+    let mut list = doc.get_mut("list").unwrap();
+    steps.push(work::of(|| {
+        list.push_styled("w", style(NodeStyle::DoubleQuoted))
+            .unwrap();
+    }));
+    steps.push(work::of(|| {
+        list.insert_at_styled(1, "w\n", style(NodeStyle::Folded))
+            .unwrap();
+    }));
+    steps.push(work::of(|| {
+        list.replace_at_styled(0, "v", style(NodeStyle::SingleQuoted))
+            .unwrap();
+    }));
+    steps.push(work::of(|| {
+        list.set_styled(["y"], style(NodeStyle::Flow)).unwrap();
+    }));
+    let mut root = doc.root_mut().unwrap();
+    steps.push(work::of(|| {
+        root.insert_styled("new", "n", style(NodeStyle::Plain))
+            .unwrap();
+    }));
+    steps.push(work::of(|| {
+        root.insert_entry_at_styled(1, "at", "n\n", style(NodeStyle::Literal))
+            .unwrap();
+    }));
+    steps
 }
 
 #[test]
 fn a_styled_edit_does_not_scan_the_document() {
-    let styles = StyleRequest::new().at(path![0], NodeStyle::Literal);
-    let steps = |entries: usize| {
-        let src: String = (0..entries).map(|i| format!("k{i}: [a, b]\n")).collect();
-        let mut doc = parse(&src);
-        let middle = format!("k{}", entries / 2);
-        // The first edit and the first lookup build what later ones reuse.
-        doc.get_mut("k0").unwrap().set("x").unwrap();
-        doc.get_mut(middle.as_str()).unwrap().set("x").unwrap();
-        work::of(|| {
-            let mut v = doc.get_mut(middle.as_str()).unwrap();
-            v.set_styled(["y", "z"], styles.clone()).unwrap();
-            v.push_styled("w\n", NodeStyle::Folded).unwrap();
-            v.insert_at_styled(0, "w", NodeStyle::DoubleQuoted).unwrap();
-            v.replace_at_styled(0, "v", NodeStyle::SingleQuoted)
-                .unwrap();
-            v.set_styled(["y"], NodeStyle::Flow).unwrap();
+    for entries in [200, 20_000] {
+        let (styled, plain) = (edit_steps(entries, true), edit_steps(entries, false));
+        // A requested block scalar also reads the layout around it, as a
+        // multi-line string does, so no edit is charged more than its own
+        // neighbourhood.
+        for (i, (s, p)) in styled.iter().zip(&plain).enumerate() {
+            assert!(
+                *s <= p + p / 4 + 200,
+                "edit {i}, {entries} entries: {styled:?} against {plain:?}"
+            );
+        }
+    }
+    // Appending and replacing a scalar cost the same whatever the size of the document.
+    let (small, large) = (edit_steps(200, true), edit_steps(20_000, true));
+    for i in [0, 2] {
+        assert!(
+            work::ratio("styled edits", small[i], large[i]) < 2.0,
+            "edit {i}: {small:?} then {large:?}"
+        );
+    }
+}
+
+#[test]
+fn anchors_aliases_and_tags() {
+    let kept = edited("a: &x one # c\nb: *x\n", |r| {
+        r.insert_styled("a", "two\n", NodeStyle::Literal).unwrap();
+    });
+    assert_eq!(kept, "a: &x | # c\n  two\nb: *x\n");
+    let flow = edited("- &x\n  a: 1\n- *x\n", |r| {
+        r.replace_at_styled(0, ["y"], NodeStyle::Flow).unwrap();
+    });
+    assert_eq!(flow, "- &x [y]\n- *x\n");
+    let alias = edited("a: &x one\nb: *x\n", |r| {
+        r.insert_styled("b", "one", NodeStyle::DoubleQuoted)
+            .unwrap();
+    });
+    assert_eq!(alias, "a: &x one\nb: \"one\"\n");
+
+    let mut doc = parse("a:\n  - &x one\nb: *x\n");
+    let mut root = doc.root_mut().unwrap();
+    assert!(matches!(
+        root.insert_styled("a", ["two"], NodeStyle::Flow),
+        Err(EditError::AnchorInUse { .. })
+    ));
+    assert_eq!(doc.to_string(), "a:\n  - &x one\nb: *x\n");
+}
+
+#[test]
+fn line_breaks_markers_and_unusual_parents() {
+    let crlf = edited("a: 1\r\n", |r| {
+        r.insert_styled("b", "x\ny\n", NodeStyle::Folded).unwrap();
+    });
+    assert_eq!(crlf, "a: 1\r\nb: >\r\n  x\r\n\r\n  y\r\n");
+    // At the root, readers disagree on indentation indicators.
+    let root = edited("--- x\n", |r| {
+        r.set_styled(" a\n", NodeStyle::Literal).unwrap();
+    });
+    assert_eq!(root, "--- \" a\\n\"\n");
+    let nested = edited("k: x\n", |r| {
+        r.insert_styled("k", " a\n", NodeStyle::Literal).unwrap();
+    });
+    assert_eq!(nested, "k: |2\n   a\n");
+    let empty = edited("k: {}\n", |r| {
+        r.insert_styled("k", ["a"], NodeStyle::Block).unwrap();
+    });
+    assert_eq!(empty, "k:\n  - a\n");
+    let mut doc = parse("[a: b]\n");
+    doc.root_mut()
+        .unwrap()
+        .get_index_mut(0)
+        .unwrap()
+        .insert_entry_at_styled(0, "c", "d\n", NodeStyle::Literal)
+        .unwrap();
+    assert_eq!(doc.to_string(), "[{c: \"d\\n\", a: b}]\n");
+    let merged = edited("a: &a {x: 1}\nb:\n  <<: *a\n", |r| {
+        r.insert_styled("c", "y", NodeStyle::SingleQuoted).unwrap();
+    });
+    assert!(merged.ends_with("c: 'y'\n"), "{merged:?}");
+}
+
+#[test]
+fn handles_and_limits_are_as_for_plain_edits() {
+    let mut doc = parse("a: [x]\n");
+    let child = doc.get_path(path!["a", 0]).unwrap().id();
+    doc.get_mut("a")
+        .unwrap()
+        .set_styled(["x"], NodeStyle::Block)
+        .unwrap();
+    assert!(matches!(doc.node_mut(child), Err(EditError::StaleNode)));
+
+    let settings = oneyaml::Settings::new().max_depth(3);
+    let mut doc = Document::parse_with("a: 1\n", &settings).unwrap();
+    let deep: Value = oneyaml::from_str("[[[[1]]]]").unwrap();
+    let mut root = doc.root_mut().unwrap();
+    assert!(root.insert_styled("b", &deep, NodeStyle::Flow).is_err());
+    assert!(root.insert_entry_at(0, "b", &deep).is_err());
+    assert_eq!(doc.to_string(), "a: 1\n");
+}
+
+#[test]
+fn comments_stay_with_their_owners() {
+    let src = "# head\n\n# a\na: 1 # one\nl:\n  # x\n  - x # ex\n  # y\n  - y\n# foot\n";
+    let comments = ["# head", "# a", "# one", "# x", "# ex", "# y", "# foot"];
+    for style in STYLES {
+        for text in STRINGS {
+            let mut doc = parse(src);
+            let mut list = doc.get_mut("l").unwrap();
+            list.insert_at_styled(1, text, style).unwrap();
             let mut root = doc.root_mut().unwrap();
-            root.insert_styled("new", ["n"], NodeStyle::Flow).unwrap();
-            root.insert_entry_at_styled(1, "at", "n\n", NodeStyle::Literal)
-                .unwrap();
-        })
-    };
-    let (small, large) = (steps(200), steps(20_000));
-    assert!(
-        work::ratio("styled edits", small, large) < 2.0,
-        "{small} then {large}"
-    );
+            root.insert_entry_at_styled(1, "k", text, style).unwrap();
+            root.insert_styled("a", text, style).unwrap();
+            let out = doc.to_string();
+            assert_eq!(value(&doc), read(&out), "{text:?} {style:?} {out:?}");
+            for c in comments {
+                assert!(out.contains(c), "{c}: {text:?} {style:?} {out:?}");
+            }
+        }
+    }
+}
+
+/// Every styled edit of a mapping or sequence under `l` / at the root,
+/// writing `text`.
+fn each_edit(
+    doc: &mut Document,
+    op: usize,
+    text: &str,
+    style: &StyleRequest,
+) -> Result<(), EditError> {
+    let style = style.clone();
+    if op < 2 {
+        let mut root = doc.root_mut()?;
+        return match op {
+            0 => root.insert_styled("a", text, style).map(drop),
+            _ => root.insert_entry_at_styled(1, "new", text, style).map(drop),
+        };
+    }
+    let mut list = doc.get_mut("l")?;
+    match op {
+        2 => list.push_styled(text, style).map(drop),
+        3 => list.insert_at_styled(1, text, style).map(drop),
+        4 => list.replace_at_styled(0, text, style).map(drop),
+        _ => list.set_styled([text], style).map(drop),
+    }
+}
+
+#[test]
+fn a_style_is_never_a_reason_to_refuse() {
+    let sources = [
+        "a: 1\nl:\n- x\n- y\n",
+        "a: 1 # one\n\n# two\nl:\n  # x\n  - x # ex\n  # y\n  - y\n# foot\n",
+        "a: |+\n  k\n\nl:\n- |+\n  k\n\n- y # why\n",
+        "{a: 1, l: [x, # c\n y]}\n",
+        "? a\n? l\n: - x\n\n  - y",
+        "a: &a one\nl: &l\n- &i x # c\n- *a\n",
+    ];
+    for src in sources {
+        for text in STRINGS {
+            for style in STYLES {
+                let request = StyleRequest::from(style).at(path![0], style);
+                for op in 0..6 {
+                    let what = format!("{src:?} {text:?} {style:?} edit {op}");
+                    let mut plain = parse(src);
+                    let expected = each_edit(&mut plain, op, text, &StyleRequest::new());
+                    let mut doc = parse(src);
+                    let done = each_edit(&mut doc, op, text, &request);
+                    let out = doc.to_string();
+                    // Refused only where the edit without a style is.
+                    match (done, expected) {
+                        (Ok(()), Ok(())) => assert_eq!(read(&out), value(&plain), "{what}"),
+                        (Ok(()), Err(_)) => assert_eq!(read(&out), value(&doc), "{what}"),
+                        (Err(e), Err(_)) => assert_eq!(out, src, "{what}: {e}"),
+                        (Err(e), Ok(())) => panic!("{what}: {e}"),
+                    }
+                }
+            }
+        }
+    }
 }
