@@ -300,10 +300,16 @@ fn over_cap_reads_after_edits_do_not_read_every_document() {
     assert_eq!(small, large);
 }
 
-/// The counts' slot adds 16 bytes to a parse.
+/// The counts' slot adds a lock around one pointer to a parse: 16 bytes,
+/// except on Apple platforms, where the standard library's lock is larger.
 #[test]
 fn the_counts_slot_is_small() {
-    assert!(std::mem::size_of::<std::sync::Mutex<Option<Box<super::cap_index::CapIndex>>>>() <= 16);
+    use std::{mem::size_of, sync::Mutex};
+    let slot = size_of::<Mutex<Option<Box<super::cap_index::CapIndex>>>>();
+    assert_eq!(slot, size_of::<Mutex<usize>>());
+    if cfg!(not(target_vendor = "apple")) {
+        assert!(slot <= 16, "{slot}");
+    }
 }
 
 /// A stream past the cap on its *syntax*
@@ -698,10 +704,11 @@ fn first_stream_edit_reads_no_document() {
 #[ignore = "slow: runs in CI"]
 fn parsed_counts_equal_complete_counts() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let corpus = root.join("fuzz/corpus");
     let mut inputs: Vec<String> = Vec::new();
     let mut stack = vec![root.join("test-suite/data/yaml-test-suite")];
     for dir in ["consistency", "cap", "edit", "handles", "serde"] {
-        stack.push(root.join("fuzz/corpus").join(dir));
+        stack.push(corpus.join(dir));
     }
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -714,7 +721,8 @@ fn parsed_counts_equal_complete_counts() {
                 continue;
             }
             let suite = p.file_name().is_some_and(|n| n == "in.yaml");
-            let fuzz = p.to_string_lossy().contains("/fuzz/corpus/");
+            // By path component: the separator differs between platforms.
+            let fuzz = p.starts_with(&corpus);
             if suite || fuzz {
                 if let Ok(t) = String::from_utf8(std::fs::read(&p).unwrap()) {
                     inputs.push(t);
