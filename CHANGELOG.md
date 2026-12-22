@@ -24,7 +24,8 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
   plain, single-quoted, double-quoted, literal or folded scalars and block or
   flow collections (`NodeStyle`). A `StyleRequest` also styles the nodes
   inside the value, by path. A style that cannot hold a value falls back to
-  one that can; the value is always read back as given.
+  one that can; the value is always read back as given, and a styled edit is
+  refused only where the edit without a style is.
 - `NodeMut::insert_entry_at` and `insert_entry_at_styled`: insert a new
   mapping entry at a position.
 
