@@ -279,6 +279,10 @@ fn drivers() -> Vec<(Code, Driver)> {
             events("a: 1 # c\u{7f}\n", Settings::new()),
         ),
         (
+            code::NON_PRINTABLE_CHARACTER,
+            events("|\n a\u{1}b\n", Settings::new()),
+        ),
+        (
             code::DIRECTIVE_IN_DOCUMENT,
             events("---\n%YAML 1.2\n---\n", Settings::new()),
         ),

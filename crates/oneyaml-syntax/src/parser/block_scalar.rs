@@ -16,6 +16,7 @@ use oneyaml_core::code::{
 
 use crate::event::{BlockHeader, Chomping, Event, EventKind, Properties, ScalarStyle, TriviaKind};
 
+use super::run;
 use super::scalar::{Count, Sink};
 use super::scan::{
     any_marker_at, blank_or_end, break_len, break_or_end, byte, first_mark, line_end, mark_at,
@@ -83,6 +84,9 @@ pub(super) struct Body<S> {
     pub(super) end: usize,
     /// The value after folding and chomping.
     pub(super) value: S,
+    /// Every content line is printable ASCII and tabs (`false` only tells
+    /// a sink that checks, see [`Sink`], to look closer).
+    pub(super) clean: bool,
 }
 
 /// Why a body is invalid; `line` is the start of the offending line.
@@ -110,10 +114,17 @@ struct Line {
     has_break: bool,
     /// Only spaces (possibly none).
     all_spaces: bool,
+    /// See [`Body::clean`].
+    clean: bool,
 }
 
-fn line_at(src: &str, start: usize) -> Line {
-    let end = line_end(src, start);
+fn line_at(src: &str, start: usize, check: bool) -> Line {
+    // One scan for both; the checked one costs a little more a word.
+    let (end, clean) = if check {
+        run::block_line_end(src.as_bytes(), start)
+    } else {
+        (line_end(src, start), true)
+    };
     let spaces = src
         .as_bytes()
         .get(start..end)
@@ -126,6 +137,7 @@ fn line_at(src: &str, start: usize) -> Line {
         next: end.saturating_add(blen),
         has_break: blen > 0,
         all_spaces: start.saturating_add(spaces) == end,
+        clean,
     }
 }
 
@@ -198,10 +210,11 @@ pub(super) fn body<S: Sink>(
     let mut prev: Option<bool> = None;
     let mut content_end = body;
     let mut keep_end = body;
+    let mut clean = true;
     let mut i = body;
     let mut stop: Option<Line> = None;
     while i < src.len() {
-        let line = line_at(src, i);
+        let line = line_at(src, i, S::CHECKS_CHARACTERS);
         let n = match indent {
             Some(n) => n,
             None if line.all_spaces => {
@@ -261,6 +274,7 @@ pub(super) fn body<S: Sink>(
             Some(_) => value.push_repeat('\n', empties.saturating_add(1)),
         }
         value.push_str(text);
+        clean &= line.clean;
         prev = Some(folded_text);
         empties = 0;
         content_end = line.next;
@@ -291,7 +305,12 @@ pub(super) fn body<S: Sink>(
         _ => (if prev.is_some() { content_end } else { body }, 0),
     };
     value.push_repeat('\n', tail);
-    Ok(Body { indent, end, value })
+    Ok(Body {
+        indent,
+        end,
+        value,
+        clean,
+    })
 }
 
 /// The value of the block scalar covering `span` with `header`, decoded on
@@ -419,16 +438,35 @@ impl<'a> Parser<'a> {
                 let span = Span::new(body_start, b.end);
                 self.push_event(Event::scalar(span, style, props, Some(header)));
                 self.pos = b.end;
-                // A mark in the header's comment or in the
-                // content (`l-nb-literal-text` is `nb-char`s, production
-                // 27) is reported after the scalar, which keeps it: the
-                // recovered value holds the mark as written.
-                let bad = if comment {
+                // A mark, or a character that is not printable, in the
+                // header's comment or in the content (`l-nb-literal-text` is
+                // `nb-char`s, production 27) is reported after the scalar,
+                // which keeps it: the recovered value holds it as written.
+                let in_comment = if comment {
                     super::comment_char_diagnostic(src, ws_end, text_end)
                 } else {
                     None
                 };
-                self.marks_in_token(start, b.end, bad);
+                // Clean content holds neither, and only the header then
+                // remains to be searched for marks.
+                let unfit = src
+                    .as_bytes()
+                    .get(body_start..b.end)
+                    .filter(|_| !b.clean)
+                    .and_then(run::find_unfit);
+                let (in_content, checked_end) = match unfit {
+                    Some(k) => {
+                        let at = body_start.saturating_add(k);
+                        (super::block_char_diagnostic(src, at, b.end), b.end)
+                    }
+                    None => (None, body_start),
+                };
+                // A mark in a header without a comment is a header error,
+                // so clean content and no comment leave nothing to report.
+                if comment || !b.clean {
+                    let bad = in_comment.into_iter().chain(in_content);
+                    self.marks_in_token(start, checked_end, bad);
+                }
                 let at_line_start = b.end == body_start && body_start > text_end
                     || src
                         .as_bytes()
@@ -465,7 +503,7 @@ impl<'a> Parser<'a> {
         // Lines before the offending one are trivia only if all are white.
         let mut i = body_start;
         while i < line {
-            let l = line_at(src, i);
+            let l = line_at(src, i, false);
             if skip_white(src, i) != l.end {
                 break;
             }
@@ -509,7 +547,7 @@ mod tests {
         folded: bool,
     ) -> Result<(usize, usize, String), BodyError> {
         let h = header(src, 0).unwrap();
-        let body_start = line_at(src, 0).next;
+        let body_start = line_at(src, 0, false).next;
         let indent = Indent::of(parent, h);
         let counted = body::<Count>(src, body_start, indent, h.chomping, folded);
         let b = body::<String>(src, body_start, indent, h.chomping, folded)?;

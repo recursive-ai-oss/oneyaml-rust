@@ -26,6 +26,10 @@ use super::scan::{
 
 /// Where a scalar value is built: a `String`, or a byte count.
 pub(super) trait Sink {
+    /// Whether a block scalar scan into this sink also notes lines that may
+    /// hold a character the scalar cannot: the parser's does, decoding a
+    /// value need not.
+    const CHECKS_CHARACTERS: bool;
     /// A value starting as `raw`.
     fn from_raw(raw: &str) -> Self;
     /// Appends `s`.
@@ -41,6 +45,7 @@ pub(super) trait Sink {
 }
 
 impl Sink for String {
+    const CHECKS_CHARACTERS: bool = false;
     fn from_raw(raw: &str) -> Self {
         raw.to_owned()
     }
@@ -69,6 +74,7 @@ impl Sink for String {
 pub(super) struct Count(pub(super) usize);
 
 impl Sink for Count {
+    const CHECKS_CHARACTERS: bool = true;
     fn from_raw(raw: &str) -> Self {
         Self(raw.len())
     }

@@ -232,6 +232,148 @@ pub(super) fn line_end_checked(bytes: &[u8], from: usize) -> (usize, bool) {
     }
 }
 
+/// Whether `b` is a control character that a block scalar cannot hold: one
+/// other than a tab or a line break, or DEL.
+#[inline(always)]
+const fn control(b: u8) -> bool {
+    ((b < 0x20) & (b != b'\t') & (b != b'\n') & (b != b'\r')) | (b == 0x7f)
+}
+
+/// Whether the character starting with `b`, followed by `next`, may be one a
+/// block scalar cannot hold. The second byte matters: `0xC2` and `0xEF` also
+/// start common characters (a no-break space, fullwidth punctuation).
+#[inline(always)]
+const fn suspect(b: u8, next: u8) -> bool {
+    control(b)
+        // U+0080 to U+009F.
+        | ((b == 0xc2) & (next < 0xa0))
+        // U+FEFF, U+FFFE, U+FFFF and their neighbours.
+        | ((b == 0xef) & ((next == 0xbb) | (next == 0xbf)))
+}
+
+/// Whether any byte of the block, each followed by the byte at the same place
+/// in `next`, is [`suspect`]. No branch depends on a byte and the results are
+/// gathered in a byte, so the compiler tests sixteen at once.
+#[inline(always)]
+fn any_suspect<const N: usize>(block: &[u8; N], next: &[u8; N]) -> bool {
+    let mut found = 0u8;
+    for (b, n) in block.iter().zip(next) {
+        found |= u8::from(suspect(*b, *n));
+    }
+    found != 0
+}
+
+/// Whether the character starting with `b`, followed by `rest`, may not be
+/// written in a block scalar: not printable (production 1), or a byte order
+/// mark (production 27).
+fn unfit(b: u8, rest: &[u8]) -> bool {
+    match b {
+        // U+0080 to U+009F except U+0085.
+        0xc2 => matches!(rest.first(), Some(0x80..=0x84 | 0x86..=0x9f)),
+        // U+FEFF, U+FFFE, U+FFFF.
+        0xef => matches!(rest, [0xbb, 0xbf, ..] | [0xbf, 0xbe | 0xbf, ..]),
+        _ => control(b),
+    }
+}
+
+/// The offset of the first character of `bytes` (UTF-8 text) that is not
+/// printable or is a byte order mark, if any. Blocks of bytes are cleared at
+/// once; a block that may hold such a character is read byte by byte, and if
+/// it holds none, the scan goes on with the next block.
+#[must_use]
+pub(super) fn find_unfit(bytes: &[u8]) -> Option<usize> {
+    let mut at = 0usize;
+    at = match skip_fit::<64>(bytes, at) {
+        Ok(end) => end,
+        Err(found) => return Some(found),
+    };
+    at = match skip_fit::<16>(bytes, at) {
+        Ok(end) => end,
+        Err(found) => return Some(found),
+    };
+    // At most sixteen bytes are left. All but the very last are seen at once
+    // as part of the sixteen before it.
+    let len = bytes.len();
+    if at >= len {
+        return None;
+    }
+    let before_last = len
+        .checked_sub(17)
+        .and_then(|from| bytes.get(from..))
+        .and_then(<[u8]>::first_chunk::<16>);
+    match (before_last, bytes.last_chunk::<16>()) {
+        (Some(block), Some(next)) if !any_suspect(block, next) => {
+            unfit_within(bytes, len.saturating_sub(1), len)
+        }
+        _ => unfit_within(bytes, at, len),
+    }
+}
+
+/// Passes the blocks of `N` bytes from `at` on that have a byte after them:
+/// the offset reached, or in `Err` the offset of an [`unfit`] character.
+#[inline(always)]
+fn skip_fit<const N: usize>(bytes: &[u8], mut at: usize) -> Result<usize, usize> {
+    while let Some((block, next)) = bytes
+        .get(at..)
+        .and_then(|rest| Some((rest.first_chunk::<N>()?, rest.get(1..)?.first_chunk::<N>()?)))
+    {
+        let end = at.saturating_add(N);
+        if any_suspect(block, next) {
+            if let Some(found) = unfit_within(bytes, at, end) {
+                return Err(found);
+            }
+        }
+        at = end;
+    }
+    Ok(at)
+}
+
+/// The first [`unfit`] character starting in `from..to`, one byte at a time.
+#[inline(never)]
+fn unfit_within(bytes: &[u8], from: usize, to: usize) -> Option<usize> {
+    let rest = bytes.get(from..)?;
+    rest.iter()
+        .take(to.saturating_sub(from))
+        .enumerate()
+        .find_map(|(k, b)| {
+            let after = rest.get(k.saturating_add(1)..).unwrap_or_default();
+            unfit(*b, after).then(|| from.saturating_add(k))
+        })
+}
+
+/// [`line_end_checked`] for a line of a block scalar. Such lines are many and
+/// short, so this is one loop with nothing to set up. Kept out of the line
+/// reader: inlined there it costs more instructions, not fewer.
+#[inline(never)]
+#[must_use]
+pub(super) fn block_line_end(bytes: &[u8], from: usize) -> (usize, bool) {
+    // A high bit for a byte below 0x20 (a borrow), 0x7f (a carry) or already
+    // set. UTF-8 has no 0xff, so no carry leaves a byte, and the lowest bit
+    // set is a true match.
+    let odd = |w: u64| (w.wrapping_sub(ONES.wrapping_mul(0x20)) | w.wrapping_add(ONES) | w) & HIGH;
+    let mut at = from;
+    while let Some(block) = bytes.get(at..).and_then(<[u8]>::first_chunk::<16>) {
+        let (a, b) = block.split_at(8);
+        let (a, b) = (odd(word(a)), odd(word(b)));
+        if (a | b) == 0 {
+            at = at.saturating_add(16);
+            continue;
+        }
+        let k = if a != 0 {
+            a.trailing_zeros()
+        } else {
+            b.trailing_zeros().saturating_add(64)
+        } / 8;
+        at = at.saturating_add(k as usize);
+        match bytes.get(at) {
+            Some(b'\n' | b'\r') => return (at, true),
+            Some(b'\t') => at = at.saturating_add(1),
+            _ => return (find_break(bytes, at), false),
+        }
+    }
+    line_end_checked(bytes, at)
+}
+
 /// The end of the run of bytes a quoted scalar copies as they are: the first
 /// byte at or after `from` that is a control character other than a tab (a
 /// line break among them), the `quote`, or, in a double-quoted scalar, a
@@ -318,6 +460,82 @@ mod tests {
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             self.0 >> 33
+        }
+    }
+
+    /// Against the plain definition, for every character, at every position
+    /// within a block and past one, at the end of the text and before more.
+    #[test]
+    fn find_unfit_finds_every_unfit_character() {
+        let fit = |c: char| super::super::scan::is_printable(c) && c != '\u{feff}';
+        let pads = [0, 1, 6, 14, 15, 16, 17, 31, 63, 64, 65, 81];
+        let mut text = String::new();
+        for (i, c) in (0..=0x10_ffff).filter_map(char::from_u32).enumerate() {
+            let pad = pads[i % pads.len()];
+            text.clear();
+            text.extend(std::iter::repeat_n('a', pad));
+            text.push(c);
+            let want = (!fit(c)).then_some(pad);
+            assert_eq!(find_unfit(text.as_bytes()), want, "U+{:04X}", u32::from(c));
+            text.push_str("\n plain text after it");
+            assert_eq!(find_unfit(text.as_bytes()), want, "U+{:04X}", u32::from(c));
+        }
+        assert_eq!(find_unfit("a\u{a9}\u{ff0c}b\u{1}\u{2}".as_bytes()), Some(7));
+        assert_eq!(find_unfit(b""), None);
+    }
+
+    /// Characters that share bytes with unfit ones must not end the scan, or
+    /// hide an unfit character anywhere after them.
+    #[test]
+    fn find_unfit_goes_on_after_a_false_alarm() {
+        for near in [
+            '\u{85}', '\u{a0}', '\u{ff0c}', '\u{fec0}', '\u{ffe5}', '\u{fffd}',
+        ] {
+            for pad in 0..150 {
+                let mut text = "a".repeat(pad);
+                text.push(near);
+                text.push_str(&"b".repeat(pad % 70));
+                assert_eq!(find_unfit(text.as_bytes()), None, "{near:?} {pad}");
+                for bad in ['\u{1}', '\u{9f}', '\u{feff}', '\u{ffff}'] {
+                    let mut text = text.clone();
+                    let at = text.len();
+                    text.push(bad);
+                    assert_eq!(find_unfit(text.as_bytes()), Some(at), "{near:?} {pad}");
+                    text.push_str(&"c".repeat(80));
+                    assert_eq!(find_unfit(text.as_bytes()), Some(at), "{near:?} {pad}");
+                }
+            }
+            let many = near.to_string().repeat(100) + "\u{7f}";
+            assert_eq!(find_unfit(many.as_bytes()), Some(many.len() - 1));
+        }
+    }
+
+    #[test]
+    fn block_line_end_is_line_end_checked() {
+        let mut rng = Lcg(7);
+        for _ in 0..20_000 {
+            let v: Vec<u8> = (0..rng.next() % 60)
+                .map(|_| match rng.next() % 24 {
+                    0 => b'\n',
+                    1 => b'\r',
+                    2 => b'\t',
+                    3 => 0x7f,
+                    4 => 0x01,
+                    5 => 0x1f,
+                    6 => 0xc3,
+                    7 => 0x80,
+                    n => b' ' + u8::try_from(n).unwrap_or(0),
+                })
+                .collect();
+            for from in 0..=v.len() {
+                let odd = v[from..].iter().find(|b| class(**b) & ODD != 0);
+                let want = (
+                    plain_find_break(&v, from),
+                    matches!(odd, None | Some(b'\n' | b'\r')),
+                );
+                assert_eq!(block_line_end(&v, from), want, "{v:?} at {from}");
+                assert_eq!(line_end_checked(&v, from), want, "{v:?} at {from}");
+            }
         }
     }
 

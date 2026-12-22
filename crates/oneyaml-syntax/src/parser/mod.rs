@@ -152,8 +152,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use oneyaml_core::code::{
     DEPTH_LIMIT_EXCEEDED, DOCUMENT_TOO_LARGE, INTERNAL_ERROR, INVALID_COMMENT_CHARACTER,
-    INVALID_ESCAPE, MISPLACED_BYTE_ORDER_MARK, MISSING_MAPPING_COLON, SCALAR_TOO_LONG,
-    TAB_INDENTATION, TOO_MANY_DOCUMENTS, UNTERMINATED_FLOW_COLLECTION, UNTERMINATED_QUOTED_SCALAR,
+    INVALID_ESCAPE, MISPLACED_BYTE_ORDER_MARK, MISSING_MAPPING_COLON, NON_PRINTABLE_CHARACTER,
+    SCALAR_TOO_LONG, TAB_INDENTATION, TOO_MANY_DOCUMENTS, UNTERMINATED_FLOW_COLLECTION,
+    UNTERMINATED_QUOTED_SCALAR,
 };
 use oneyaml_core::{Code, Diagnostic, Label, Settings, Span};
 
@@ -631,21 +632,77 @@ pub(super) fn comment_char_diagnostic(
     start: usize,
     end: usize,
 ) -> Option<Box<Diagnostic>> {
-    let text = src.get(start..end)?;
     // Nearly every comment is plain printable ASCII: a cheap pass over the
     // bytes rules that out before the slower pass over characters.
-    if !may_hold_unprintable(text.as_bytes()) {
+    if !may_hold_unprintable(src.get(start..end)?.as_bytes()) {
         return None;
     }
+    unprintable_diagnostic(
+        INVALID_COMMENT_CHARACTER,
+        src,
+        start,
+        end,
+        "a comment may hold only printable characters",
+        "remove this character; control characters (U+0000 to U+001F except tab, U+007F, and U+0080 to U+009F except U+0085) cannot appear in a comment",
+    )
+}
+
+/// [`NON_PRINTABLE_CHARACTER`] for block scalar content.
+#[cold]
+#[inline(never)]
+pub(super) fn block_char_diagnostic(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Option<Box<Diagnostic>> {
+    unprintable_diagnostic(
+        NON_PRINTABLE_CHARACTER,
+        src,
+        start,
+        end,
+        "a block scalar may hold only printable characters",
+        "remove this character, or write the text as a double-quoted scalar and escape it",
+    )
+}
+
+/// [`NON_PRINTABLE_CHARACTER`] for a reserved directive.
+#[cold]
+#[inline(never)]
+pub(super) fn directive_char_diagnostic(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Option<Box<Diagnostic>> {
+    unprintable_diagnostic(
+        NON_PRINTABLE_CHARACTER,
+        src,
+        start,
+        end,
+        "a directive may hold only printable characters",
+        "remove this character; a directive name and its parameters are printable characters",
+    )
+}
+
+/// The error `code` at the first character of `start..end` that is not
+/// printable, if any.
+fn unprintable_diagnostic(
+    code: Code,
+    src: &str,
+    start: usize,
+    end: usize,
+    message: &str,
+    help: &str,
+) -> Option<Box<Diagnostic>> {
+    let text = src.get(start..end)?;
     let (k, c) = text.char_indices().find(|(_, c)| !scan::is_printable(*c))?;
     let at = start.saturating_add(k);
     Some(Box::new(
         Diagnostic::error(
-            INVALID_COMMENT_CHARACTER,
-            "a comment may hold only printable characters",
+            code,
+            message,
             Label::new(Span::new(at, at.saturating_add(c.len_utf8())), ""),
         )
-        .with_help("remove this character; control characters (U+0000 to U+001F except tab, U+007F, and U+0080 to U+009F except U+0085) cannot appear in a comment"),
+        .with_help(help),
     ))
 }
 
@@ -971,43 +1028,49 @@ impl<'a> Parser<'a> {
             && scan::mark_at(self.src, i)
     }
 
-    /// Reports each byte order mark inside the token `start..end` (a
-    /// comment, a block scalar), which keeps its bytes: one
-    /// zero-width `MISPLACED_BYTE_ORDER_MARK` error per mark right after
-    /// the token, whose label covers the mark. The pending
-    /// trivia up to the scan position is flushed first, so the error
-    /// directly follows the token and nothing lies between them.
+    /// Reports the errors in `bad` (in source order) and each byte order mark
+    /// inside `start..end` (a comment, a block scalar), which keeps its
+    /// bytes: one zero-width `MISPLACED_BYTE_ORDER_MARK` error per mark right
+    /// after the token, whose label covers the mark. The pending trivia up to
+    /// the scan position is flushed first, so the error directly follows the
+    /// token and nothing lies between them.
     pub(super) fn marks_in_token(
         &mut self,
         start: usize,
         end: usize,
-        bad: Option<Box<Diagnostic>>,
+        bad: impl IntoIterator<Item = Box<Diagnostic>>,
     ) {
+        let mut rest = bad.into_iter();
+        let mut bad = rest.next();
         let text = self.src.get(start..end).unwrap_or_default();
         if bad.is_none() && !text.contains('\u{feff}') {
             return;
         }
         self.flush();
         // The errors keep the order of the characters they report.
-        let mut bad = bad;
         for (k, _) in text.match_indices('\u{feff}') {
             let at = start.saturating_add(k);
-            if bad.as_ref().is_some_and(|d| d.primary.span.start < at) {
-                self.comment_error(bad.take());
+            while bad.as_ref().is_some_and(|d| d.primary.span.start < at) {
+                self.character_error(bad.take());
+                bad = rest.next();
             }
             let diag = misplaced_bom_diagnostic(at, at.saturating_add('\u{feff}'.len_utf8()));
             let here = self.emit_pos;
             self.push(EventKind::Error(diag), here, here);
         }
-        self.comment_error(bad);
+        while bad.is_some() {
+            self.character_error(bad.take());
+            bad = rest.next();
+        }
     }
 
-    /// Pushes the error for a character that cannot be in a comment, if
-    /// there is one, right after the comment (production 1; comment text
-    /// is `nb-char`s, productions 75 and 27): one zero-width
-    /// `INVALID_COMMENT_CHARACTER` error whose label covers the character.
-    /// The comment itself is kept as written, and the parse goes on.
-    fn comment_error(&mut self, bad: Option<Box<Diagnostic>>) {
+    /// Pushes the error for a character that cannot be written in the token
+    /// just read, if there is one, right after it: one zero-width error whose
+    /// label covers the character. That is `INVALID_COMMENT_CHARACTER` for a
+    /// comment (comment text is `nb-char`s, productions 75 and 27) and
+    /// `NON_PRINTABLE_CHARACTER` for block scalar content or a reserved
+    /// directive. The token is kept as written, and the parse goes on.
+    pub(super) fn character_error(&mut self, bad: Option<Box<Diagnostic>>) {
         if let Some(diag) = bad {
             let here = self.emit_pos;
             self.push(EventKind::Error(diag), here, here);

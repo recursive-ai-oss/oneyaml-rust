@@ -17,6 +17,13 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 
 ## Unreleased
 
+**Upgrading from 1.3.** Input that 1.3.0 accepts is now refused if it holds
+a character that is not printable in the content of a block scalar, or in the
+name or parameters of a directive other than `%YAML` and `%TAG` (see
+*Fixed*). To keep such a character in a string, write the string
+double-quoted and escape it (`"a\x01b"`). No public item is removed or
+changed.
+
 ### Added
 
 - Edits that choose a style: `NodeMut::set_styled`, `insert_styled`,
@@ -46,6 +53,13 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
   1.2.0. So does anything that looks a wide mapping of short entries up twice
   or more, such as an edit script with two edits of a large flat mapping. A
   single edit of an existing key there stays as cheap as in 1.3.0.
+- A character that is not printable (YAML 1.2.2 §5.1: a C0 control other than
+  tab, DEL, a C1 control other than U+0085, U+FFFE or U+FFFF) is now a syntax
+  error in the content of a literal or folded block scalar, and in the name or
+  parameters of a reserved directive. Both were accepted. The error is the new
+  code `Y0036`, at the first such character; in a comment it stays `Y0034`.
+  A recovering parse reports it, keeps the text as written and goes on.
+  Quoted scalars are unchanged: they allow every character from U+0020 up.
 
 ## 1.3.0 — 2026-12-18
 

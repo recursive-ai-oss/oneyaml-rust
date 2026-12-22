@@ -346,6 +346,7 @@ fn every_error_code_is_reachable() {
         ("%YAML 2.0\n---\na\n", c::YAML_VERSION_UNSUPPORTED_MAJOR),
         ("%YAML 1.2\n%YAML 1.2\n---\n", c::DUPLICATE_YAML_DIRECTIVE),
         ("# a\u{7f}\n", c::INVALID_COMMENT_CHARACTER),
+        ("|\n a\u{1}b\n", c::NON_PRINTABLE_CHARACTER),
         ("%TAG !a! x\n%TAG !a! y\n---\n", c::DUPLICATE_DIRECTIVE),
         ("!e!x a\n", c::UNDECLARED_TAG_HANDLE),
         ("%TAG !e! x\n---\na\n--- !e!x b\n", c::UNDECLARED_TAG_HANDLE),

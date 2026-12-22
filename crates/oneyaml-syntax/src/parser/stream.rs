@@ -316,6 +316,7 @@ impl<'a> Parser<'a> {
             self.mark_then_fail(mark, MALFORMED_DIRECTIVE, "malformed directive", false);
             return;
         };
+        let start = self.pos;
         // A `%TAG` prefix is read once, here, and bounded
         // like a scalar, before the directive is accepted.
         let prefix = match d.kind {
@@ -343,6 +344,13 @@ impl<'a> Parser<'a> {
         }
         self.token(EventKind::Directive(d.kind.directive()), d.end);
         self.directives_pending = true;
+        // The name and parameters of a reserved directive are read by nothing
+        // else, so this is where they are held to `ns-char` (productions
+        // 83-85). `%YAML` and `%TAG` admit no such character.
+        if let DirectiveKind::Reserved { .. } = d.kind {
+            let bad = super::directive_char_diagnostic(self.src, start, d.end);
+            self.character_error(bad);
+        }
         match (d.kind, prefix) {
             (DirectiveKind::Yaml { version }, _) => self.yaml_directive(version, repeated),
             (DirectiveKind::Tag { handle, .. }, Some(p)) => self.tag_directive(handle, p),

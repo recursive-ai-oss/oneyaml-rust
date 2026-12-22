@@ -299,6 +299,13 @@ pub const INVALID_COMMENT_CHARACTER: Code = Code(34);
 /// of the text, a syntax error. Error. (Reported where the parser earlier
 /// reported [`UNDEFINED_TAG_HANDLE`], which is no longer produced.)
 pub const UNDECLARED_TAG_HANDLE: Code = Code(35);
+/// A character that is not printable (production 1) in the content of a
+/// block scalar (productions 171 and 175), or in the name or parameters of a
+/// reserved directive (productions 83 to 85): a C0 control other than tab,
+/// DEL, a C1 control other than U+0085, U+FFFE or U+FFFF. Reported at the
+/// first such character of the scalar or directive. Error. (In a comment it
+/// is [`INVALID_COMMENT_CHARACTER`].)
+pub const NON_PRINTABLE_CHARACTER: Code = Code(36);
 
 // ---------------------------------------------------------------------------
 // Y1000–Y1999: schema & resolution.
@@ -621,6 +628,10 @@ pub const REGISTRY: &[CodeInfo] = &[
     error_entry!(
         UNDECLARED_TAG_HANDLE,
         "tag handle not declared by a %TAG directive"
+    ),
+    error_entry!(
+        NON_PRINTABLE_CHARACTER,
+        "non-printable character in a block scalar or directive"
     ),
     CodeInfo {
         code: YAML_VERSION_1_1,
