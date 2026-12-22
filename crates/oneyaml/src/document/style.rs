@@ -28,8 +28,8 @@ use crate::value::Value;
 ///   as is an empty collection (`[]`, `{}`);
 /// - a style for the other kind of node is ignored;
 /// - where the document cannot take the value as asked (for example next to
-///   comments), it is written on one line, and failing that without any of
-///   the styles. A styled edit is refused only where the plain edit is.
+///   comments), some or all of the styles are dropped. Which ones may change
+///   between releases. A styled edit is refused only where the plain edit is.
 ///
 /// See [`NodeMut::set_styled`](crate::NodeMut::set_styled), and
 /// [`StyleRequest`] to style the nodes inside a collection.
