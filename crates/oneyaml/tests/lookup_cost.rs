@@ -1,8 +1,10 @@
 //! What key lookups and edit validation read, counted instead of timed:
 //!
 //! * a lookup of a short key never decodes a long key it passes;
-//! * a wide mapping's index is built after a few reads, not on the first,
-//!   and `is_indexed` says so without building it;
+//! * the index of a wide mapping of short entries is built after a few reads,
+//!   not on the first, and `is_indexed` says so without building it;
+//! * a wide sequence, and a wide mapping of long entries, are indexed on the
+//!   first read, so reads after an edit do not walk them again;
 //! * the text re-read to validate an edit depends on the edited region, not
 //!   on the size of the document;
 //! * keys are found by the string they mean, however they are written.
@@ -16,7 +18,7 @@
 use std::fmt::Write as _;
 
 use oneyaml::{Compat, Document, Settings, Value};
-use oneyaml_syntax::tree::{take_decoded_bytes, take_reread_bytes};
+use oneyaml_syntax::tree::{take_decoded_bytes, take_reread_bytes, take_work};
 
 /// A document with one explicit key of `big` bytes (a double-quoted scalar),
 /// then `n` short entries `k0: 0` ….
@@ -424,11 +426,8 @@ fn lookups_among_many_long_keys_cost_the_query_not_the_mapping() {
         writeln!(src, "? {prefix}{i:05}\n: {i}").unwrap();
     }
     let mut doc = Document::parse(src).unwrap();
-    // Scanning keys this long costs about what the build does: the index
-    // comes after one scan, not eight.
-    for _ in 0..2 {
-        let _ = doc.get(format!("{prefix}00000").as_str());
-    }
+    // Entries this long are indexed on the first read.
+    let _ = doc.get(format!("{prefix}00000").as_str());
     assert!(doc.root().unwrap().as_mapping().unwrap().is_indexed());
     let _ = (take_decoded_bytes(), Document::take_key_compared_bytes());
     let lookups = 200u64;
@@ -454,4 +453,47 @@ fn lookups_among_many_long_keys_cost_the_query_not_the_mapping() {
         "{} bytes compared or decoded per edit among {n} keys",
         work / 50
     );
+}
+
+/// The steps through the edited tree of a few reads made after one edit.
+fn steps_of_reads_after_an_edit(src: String, edit: oneyaml::Path, reads: &[oneyaml::Path]) -> u64 {
+    let mut doc = Document::parse(src).unwrap();
+    doc.set_path(&edit, 5).unwrap();
+    let _ = take_work();
+    for path in reads {
+        assert!(doc.get_path(path).is_some(), "{path}");
+    }
+    take_work()
+}
+
+#[test]
+fn reads_after_an_edit_do_not_walk_a_wide_collection_again() {
+    use oneyaml::path;
+    for n in [200usize, 2_000] {
+        let mut sequence = String::new();
+        for i in 0..n {
+            writeln!(sequence, "- name: item{i}\n  value: {i}").unwrap();
+        }
+        let work = steps_of_reads_after_an_edit(
+            sequence,
+            path![n / 2, "value"],
+            &[path![n - 1, "value"], path![n / 2, "value"]],
+        );
+        assert!(work < 400, "{n} items: {work} steps for two reads");
+
+        let note = "x".repeat(200);
+        let mut mapping = String::new();
+        for i in 0..n {
+            writeln!(mapping, "svc{i}:\n  note: {note}\n  value: {i}").unwrap();
+        }
+        let work = steps_of_reads_after_an_edit(
+            mapping,
+            path!["svc1", "value"],
+            &[
+                path![format!("svc{}", n - 1), "value"],
+                path!["svc1", "value"],
+            ],
+        );
+        assert!(work < 400, "{n} entries: {work} steps for two reads");
+    }
 }

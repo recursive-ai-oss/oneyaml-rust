@@ -804,8 +804,9 @@ impl<'d> MappingRef<'d> {
 
     /// Whether this mapping's lookup index is built now. Asking never
     /// builds it: a wide mapping (64 or more keys and values) gets its
-    /// index on its first reads, after a few have been answered by a scan
-    /// of the entries; a narrow one never has one, and edits that remove
+    /// index on its first read when its entries are long, else after a few
+    /// reads answered by a scan of the entries; a narrow one never has one,
+    /// and edits that remove
     /// the mapping's entries or change its directives may drop it. With the
     /// index, key lookups, [`MappingRef::len`] and entries by position cost
     /// O(log width) instead of O(width).
@@ -871,7 +872,7 @@ impl<'d> MappingRef<'d> {
 
     /// The last of this mapping's own keys (merge keys aside) that `q`
     /// matches (the last one's value counts). Through the lookup
-    /// index of a wide mapping that has been read more than a few times
+    /// index of a wide mapping, once it has one
     /// (O(1) expected, plus its alias keys, read live), else (or `linear`) a
     /// scan of the entries. The two make the same comparisons: the index
     /// only picks the candidates.
