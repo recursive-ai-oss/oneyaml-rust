@@ -21,12 +21,15 @@
 //! own break, and re-indenting treats CR, LF and CRLF alike (YAML 1.2.2
 //! section 5.4 `b-break`), keeping each break as written.
 
+use std::sync::Arc;
+
 use oneyaml_core::{Emit, Limits, QuoteStyle, Settings, code};
 use oneyaml_syntax::event::Chomping;
 
-use super::{EditError, ScalarStyle};
+use super::style::Hints;
+use super::{EditError, NodeStyle, ScalarStyle, StyleRequest};
 use crate::emit::scalar::{self, BlockIndent, Quote, Rules, Style};
-use crate::emit::{Start, emit_document, output_rules};
+use crate::emit::{Start, emit_document_styled, output_rules};
 use crate::value::{Mapping, MappingIter, Value};
 
 /// The output rules for one edit: the document's settings, with the
@@ -39,6 +42,8 @@ pub(super) struct Render {
     nl: &'static str,
     /// Multi-line strings as one-line flow text (the fallback).
     one_line: bool,
+    /// The styles the caller asked for.
+    styles: Option<Arc<StyleRequest>>,
 }
 
 /// How the block scalar being replaced is written: what a new block scalar
@@ -91,6 +96,7 @@ impl Render {
             double: emit.get_quote_style() == QuoteStyle::Double,
             nl,
             one_line: false,
+            styles: None,
         })
     }
 
@@ -117,6 +123,63 @@ impl Render {
         self
     }
 
+    /// The renderer for a styled edit.
+    pub(super) fn with_styles(mut self, styles: Option<Arc<StyleRequest>>) -> Self {
+        self.styles = styles;
+        self
+    }
+
+    /// The styles asked for the nodes of `value`, which is about to be
+    /// written.
+    fn hints<'v>(&self, value: &'v Value) -> Option<Hints<'v>> {
+        self.styles.as_deref().map(|s| Hints::new(s, value))
+    }
+
+    /// The text of the block-context node `v` where its requested style
+    /// differs from what the emitter writes by itself.
+    fn styled_text(&self, hints: &Hints<'_>, v: &Value, block: BlockIndent) -> Option<String> {
+        let style = hints.get(v)?;
+        match (v, style.scalar()) {
+            (Value::String(s), Some(want)) => {
+                // The one-line fallback writes no block scalars.
+                let block = (!self.one_line).then_some(block);
+                let mut out = String::new();
+                self.rules.write_requested(&mut out, s, want, block);
+                Some(out)
+            }
+            (Value::Sequence(s), None) if style == NodeStyle::Flow && !s.is_empty() => {
+                self.flow_with(v, Some(hints)).ok()
+            }
+            (Value::Mapping(m), None) if style == NodeStyle::Flow && !m.is_empty() => {
+                self.flow_with(v, Some(hints)).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a scalar written `current` already is what asking for `want`
+    /// for the string `text` gives.
+    pub(super) fn is_written(
+        &self,
+        text: &str,
+        want: ScalarStyle,
+        current: ScalarStyle,
+        in_flow: bool,
+    ) -> bool {
+        // (Where the node's indentation would be; any one digit will do.)
+        let block = (!in_flow).then_some(BlockIndent {
+            content: 2,
+            indicator: Some(2),
+        });
+        let written = self.rules.requested_style(text, want, block);
+        // A plain string that cannot be plain keeps whichever quotes it has.
+        let quotes = [ScalarStyle::SingleQuoted, ScalarStyle::DoubleQuoted];
+        current == written
+            || (want == ScalarStyle::Plain
+                && written != ScalarStyle::Plain
+                && quotes.contains(&current))
+    }
+
     /// The fallback renderer: multi-line strings as one-line flow text.
     pub(super) fn one_line(mut self) -> Self {
         self.one_line = true;
@@ -133,7 +196,7 @@ impl Render {
         if self.flat(v) {
             return self.flow(v);
         }
-        self.emit_root(v)
+        self.emit_root(v, v)
     }
 
     /// The emitter's text for `v` as a root document, without the final
@@ -141,10 +204,21 @@ impl Render {
     /// (`|+`) block scalar's content (the text then ends with an empty
     /// line, `|+⏎  x⏎⏎`): it is part of the value, and callers add no
     /// other break to text that ends its line.
-    fn emit_root(&self, v: &Value) -> Result<String, EditError> {
+    ///
+    /// `target` is the node of `v` that requested styles are for.
+    fn emit_root(&self, v: &Value, target: &Value) -> Result<String, EditError> {
         let mut out = String::new();
-        emit_document(&mut out, v, &self.rules, &self.limits, Start::First)
-            .map_err(|e| EditError::rejected(&e))?;
+        let hints = self.hints(target);
+        let styled = |v: &Value, block| hints.as_ref().and_then(|h| self.styled_text(h, v, block));
+        emit_document_styled(
+            &mut out,
+            v,
+            &self.rules,
+            &self.limits,
+            Start::First,
+            hints.is_some().then_some(&styled),
+        )
+        .map_err(|e| EditError::rejected(&e))?;
         // Fuzz finding E7: popping that break wrote
         // `"x\n\n"` as `|+⏎  x⏎`, which reads `"x\n"`. The emitter writes
         // an empty last line only for a keep scalar's trailing breaks.
@@ -167,7 +241,8 @@ impl Render {
         }
         let mut m = Mapping::new();
         m.insert(Value::from("x"), v.clone());
-        let text = self.emit_root(&Value::Mapping(m))?;
+        let root = Value::Mapping(m);
+        let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix("x:").ok_or(EditError::Internal)?;
         Ok(shift(rest, col))
     }
@@ -177,7 +252,8 @@ impl Render {
         if self.flat(v) {
             return Ok(format!(" {}", self.flow(v)?));
         }
-        let text = self.emit_root(&Value::Sequence(vec![v.clone()].into()))?;
+        let root = Value::Sequence(vec![v.clone()].into());
+        let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix('-').ok_or(EditError::Internal)?;
         Ok(shift(rest, col))
     }
@@ -189,7 +265,8 @@ impl Render {
         }
         let mut m = Mapping::new();
         m.insert(key.clone(), v.clone());
-        Ok(shift(&self.emit_root(&Value::Mapping(m))?, col))
+        let root = Value::Mapping(m);
+        Ok(shift(&self.emit_root(&root, only_value(&root)?)?, col))
     }
 
     /// A block sequence item `- value` at `col` (first line unindented).
@@ -197,7 +274,8 @@ impl Render {
         if self.flat(v) {
             return Ok(format!("- {}", self.flow(v)?));
         }
-        let text = self.emit_root(&Value::Sequence(vec![v.clone()].into()))?;
+        let root = Value::Sequence(vec![v.clone()].into());
+        let text = self.emit_root(&root, only_value(&root)?)?;
         Ok(shift(&text, col))
     }
 
@@ -210,7 +288,9 @@ impl Render {
     pub(super) fn flow_entry(&self, key: &Value, v: &Value) -> Result<String, EditError> {
         let mut m = Mapping::new();
         m.insert(key.clone(), v.clone());
-        let text = self.flow(&Value::Mapping(m))?;
+        let root = Value::Mapping(m);
+        let hints = self.hints(only_value(&root)?);
+        let text = self.flow_with(&root, hints.as_ref())?;
         let inner = text
             .strip_prefix('{')
             .and_then(|t| t.strip_suffix('}'))
@@ -289,7 +369,6 @@ impl Render {
             _ => Chomping::Keep,
         };
         let indent = old.content.checked_sub(old.parent).filter(|d| *d > 0)?;
-        let spaced = |l: &str| l.starts_with([' ', '\t']);
         let first = content.split('\n').find(|l| !l.is_empty())?;
         let needs = first.starts_with(' ');
         let digit = match old.indicator {
@@ -300,37 +379,11 @@ impl Render {
         if digit.is_some_and(|d| !(1..=9).contains(&d) || usize::from(d) != indent) {
             return None;
         }
-        let mut lines: Vec<&str> = Vec::new();
-        if old.folded {
-            // Between two lines of text a break needs as many empty lines as
-            // it stands for; next to a more-indented line one break is kept
-            // as it is, so one fewer.
-            let mut prev: Option<&str> = None;
-            let mut empties = 0usize;
-            for l in content.split('\n') {
-                if l.is_empty() {
-                    empties = empties.saturating_add(1);
-                    if prev.is_none() {
-                        lines.push(l);
-                    }
-                    continue;
-                }
-                if let Some(p) = prev {
-                    let m = empties.saturating_add(1);
-                    let extra = if spaced(p) || spaced(l) {
-                        m.saturating_sub(1)
-                    } else {
-                        m
-                    };
-                    lines.extend(std::iter::repeat_n("", extra));
-                }
-                lines.push(l);
-                prev = Some(l);
-                empties = 0;
-            }
+        let lines: Vec<&str> = if old.folded {
+            scalar::folded_lines(content)
         } else {
-            lines.extend(content.split('\n'));
-        }
+            content.split('\n').collect()
+        };
         // The text is the lines times the indentation each: more than the
         // document may hold is never built (a long text under a deeply
         // indented block would multiply), the caller writes it another way.
@@ -373,6 +426,11 @@ impl Render {
     /// `v` as one line of flow text, with an explicit stack (no recursion),
     /// bounded by `max_depth` first.
     pub(super) fn flow(&self, v: &Value) -> Result<String, EditError> {
+        self.flow_with(v, self.hints(v).as_ref())
+    }
+
+    /// [`Render::flow`] under already resolved styles.
+    fn flow_with(&self, v: &Value, hints: Option<&Hints<'_>>) -> Result<String, EditError> {
         v.check_depth(&self.limits)
             .map_err(|e| EditError::rejected(&e.into_error()))?;
         let mut out = String::new();
@@ -380,14 +438,14 @@ impl Render {
         while let Some(t) = stack.pop() {
             match t {
                 Task::Text(s) => out.push_str(s),
-                Task::Node(v) => self.flow_node(&mut out, v, &mut stack)?,
+                Task::Node(v) => self.flow_node(&mut out, v, hints, &mut stack)?,
                 Task::Key(k) => {
                     let scalar = !matches!(k.untag_ref(), Value::Sequence(_) | Value::Mapping(_));
                     if scalar {
                         let start = out.len();
                         match k {
                             Value::String(s) => self.flow_string(&mut out, s, true),
-                            _ => self.flow_node(&mut out, k, &mut stack)?,
+                            _ => self.flow_node(&mut out, k, None, &mut stack)?,
                         }
                         if out.len().saturating_sub(start) > MAX_IMPLICIT_KEY {
                             out.insert_str(start, "? ");
@@ -395,7 +453,7 @@ impl Render {
                     } else {
                         // A collection key: explicit, as the emitter does.
                         out.push_str("? ");
-                        self.flow_node(&mut out, k, &mut stack)?;
+                        self.flow_node(&mut out, k, None, &mut stack)?;
                     }
                 }
                 Task::Seq(mut it, first) => match it.next() {
@@ -429,6 +487,7 @@ impl Render {
         &self,
         out: &mut String,
         v: &'a Value,
+        hints: Option<&Hints<'_>>,
         stack: &mut Vec<Task<'a>>,
     ) -> Result<(), EditError> {
         let (tag, content) = match v {
@@ -463,7 +522,13 @@ impl Render {
                 .rules
                 .write_number(out, n)
                 .map_err(|e| EditError::rejected(&e))?,
-            Value::String(s) => self.flow_string(out, s, false),
+            Value::String(s) => {
+                let want = hints.and_then(|h| h.get(content));
+                match want.and_then(NodeStyle::scalar) {
+                    Some(want) => self.rules.write_requested(out, s, want, None),
+                    None => self.flow_string(out, s, false),
+                }
+            }
             Value::Sequence(s) => {
                 if s.is_empty() {
                     out.push_str("[]");
@@ -506,6 +571,16 @@ impl Render {
         };
         self.rules.write_string(out, s, style, block);
     }
+}
+
+/// The value of the one-entry collection `root`.
+fn only_value(root: &Value) -> Result<&Value, EditError> {
+    match root {
+        Value::Mapping(m) => m.iter().next().map(|(_, v)| v),
+        Value::Sequence(s) => s.get(0),
+        _ => None,
+    }
+    .ok_or(EditError::Internal)
 }
 
 /// Whether `v` holds a multi-line string, which the emitter writes as a

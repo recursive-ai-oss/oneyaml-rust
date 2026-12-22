@@ -266,12 +266,28 @@ pub(crate) fn emit_document(
     limits: &Limits,
     start: Start,
 ) -> Result<(), Error> {
+    emit_document_styled(out, value, rules, limits, start, None)
+}
+
+/// The text of a node the caller writes its own way, given where a block
+/// scalar's lines would go; `None` for the emitter's own text.
+pub(crate) type StyledText<'a> = dyn Fn(&Value, BlockIndent) -> Option<String> + 'a;
+
+/// [`emit_document`] with some nodes written by `styled`.
+pub(crate) fn emit_document_styled(
+    out: &mut String,
+    value: &Value,
+    rules: &Rules,
+    limits: &Limits,
+    start: Start,
+    styled: Option<&StyledText<'_>>,
+) -> Result<(), Error> {
     // Max_depth applies wherever our APIs consume a Value.
     value
         .check_depth(limits)
         .map_err(crate::value::DepthExceeded::into_error)?;
     let slot = document_start(out, rules, start);
-    Emitter { out, rules }.run(value, slot, false)?;
+    Emitter { out, rules, styled }.run(value, slot, false)?;
     out.push('\n');
     Ok(())
 }
@@ -327,12 +343,17 @@ pub(crate) fn write_plain_scalar(out: &mut String, rules: &Rules, v: &Value) -> 
 pub(crate) struct Emitter<'o, 'r> {
     out: &'o mut String,
     rules: &'r Rules,
+    styled: Option<&'r StyledText<'r>>,
 }
 
 impl<'o, 'r> Emitter<'o, 'r> {
     /// An emitter appending to `out`.
     pub(crate) fn new(out: &'o mut String, rules: &'r Rules) -> Self {
-        Self { out, rules }
+        Self {
+            out,
+            rules,
+            styled: None,
+        }
     }
 }
 
@@ -518,6 +539,10 @@ impl<'a> Emitter<'_, '_> {
         tagged: bool,
         stack: &mut Vec<Task<'a>>,
     ) -> Result<(), Error> {
+        if let Some(text) = self.styled.and_then(|f| f(content, slot.block)) {
+            self.inline_text(slot, tagged, &text);
+            return Ok(());
+        }
         match content {
             Value::Sequence(s) => match s.as_slice().split_first() {
                 None => self.inline_text(slot, tagged, "[]"),

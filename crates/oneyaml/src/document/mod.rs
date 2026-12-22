@@ -74,6 +74,7 @@ mod path_arg;
 mod place;
 mod render;
 mod stream;
+mod style;
 pub(crate) mod tags;
 mod view;
 
@@ -86,6 +87,7 @@ pub use key::AsKey;
 pub use patch::{MergePatch, Patch, PatchError, PatchErrorKind, PatchOp, Pointer};
 pub use path_arg::IntoPath;
 pub use stream::{DocumentMut, Stream};
+pub use style::{NodeStyle, StyleRequest};
 pub use view::{MappingRef, NodeKind, NodeRef, ScalarRef, ScalarStyle, SequenceRef};
 
 /// How the input was encoded, to give its bytes back.
@@ -2392,6 +2394,9 @@ pub struct Document {
     /// The digests of a mapping's collection keys (see `ckeys.rs`); never
     /// shared with a clone.
     ckeys: ckeys::Cache,
+    /// The styles asked for by the edit in progress; `None` outside a
+    /// styled edit.
+    styles: Option<Arc<style::StyleRequest>>,
 }
 
 impl core::fmt::Debug for Document {
@@ -2458,6 +2463,7 @@ impl Clone for Document {
             error_neighbour: std::sync::atomic::AtomicBool::new(false),
             serial: 0,
             ckeys: ckeys::Cache::default(),
+            styles: None,
             explicit: self.explicit.clone(),
         }
     }
@@ -2479,6 +2485,7 @@ impl Document {
             error_neighbour: std::sync::atomic::AtomicBool::new(false),
             serial: 0,
             ckeys: ckeys::Cache::default(),
+            styles: None,
             explicit: None,
         }
     }
@@ -2502,6 +2509,7 @@ impl Document {
             error_neighbour: std::sync::atomic::AtomicBool::new(false),
             serial: 0,
             ckeys: ckeys::Cache::default(),
+            styles: None,
             explicit: None,
         }
     }

@@ -38,6 +38,7 @@ use oneyaml_core::{
     Compat, Diagnostic, Emit, Label, Layout, QuoteStyle, Schema, Settings, Span, code,
 };
 
+use crate::document::ScalarStyle;
 use crate::error::Error;
 use crate::resolve::{ResolveError, Resolved, Resolver, Style as ResolveStyle, TagInput};
 use crate::value::{MAX_CONVERTED_DIGITS, Number, TagStr};
@@ -439,6 +440,71 @@ impl Rules {
         }
     }
 
+    /// The style a caller asking for `want` gets for the string `text`:
+    /// `want` when it holds the text exactly there, else the nearest style
+    /// that does. `block` is where a block scalar's lines would go; `None`
+    /// in flow context.
+    pub(crate) fn requested_style(
+        &self,
+        text: &str,
+        want: ScalarStyle,
+        block: Option<BlockIndent>,
+    ) -> ScalarStyle {
+        let escapes = has_escape(text);
+        let quoted = if escapes || self.double {
+            ScalarStyle::DoubleQuoted
+        } else {
+            ScalarStyle::SingleQuoted
+        };
+        let in_flow = block.is_none() && text.contains([',', '[', ']', '{', '}']);
+        match want {
+            ScalarStyle::Plain if !in_flow && self.plain_schema_ok(text) => want,
+            ScalarStyle::Plain => quoted,
+            ScalarStyle::SingleQuoted if !escapes => want,
+            ScalarStyle::Literal | ScalarStyle::Folded
+                if block.is_some_and(|b| literal_ok(text, b, false)) =>
+            {
+                want
+            }
+            _ => ScalarStyle::DoubleQuoted,
+        }
+    }
+
+    /// Writes `text` for a caller asking for `want` (see
+    /// [`Rules::requested_style`]).
+    pub(crate) fn write_requested(
+        &self,
+        out: &mut String,
+        text: &str,
+        want: ScalarStyle,
+        block: Option<BlockIndent>,
+    ) {
+        match (self.requested_style(text, want, block), block) {
+            (ScalarStyle::Plain, _) => out.push_str(text),
+            (ScalarStyle::SingleQuoted, _) => write_single(out, text),
+            (ScalarStyle::Literal, Some(b)) => self.write_literal(out, text, b),
+            (ScalarStyle::Folded, Some(b)) => self.write_folded(out, text, b),
+            _ => self.write_double(out, text),
+        }
+    }
+
+    /// A `>` block scalar: the literal block of the text with its line
+    /// breaks written so that folding gives them back.
+    fn write_folded(&self, out: &mut String, text: &str, block: BlockIndent) {
+        let content = text.trim_end_matches('\n');
+        let mut body = folded_lines(content).join("\n");
+        body.extend(std::iter::repeat_n(
+            '\n',
+            text.len().saturating_sub(content.len()),
+        ));
+        let mut literal = String::new();
+        self.write_literal(&mut literal, &body, block);
+        if let Some(rest) = literal.strip_prefix('|') {
+            out.push('>');
+            out.push_str(rest);
+        }
+    }
+
     /// Writes `text` in `style` (from [`Rules::string_style`] at the same
     /// `block`). Literal blocks end at their last content line, without a
     /// line break: the caller ends the line.
@@ -627,6 +693,39 @@ impl Rules {
             }
         }
     }
+}
+
+/// The content lines of a folded block scalar reading `content` (no final
+/// break). Between two lines of text a break needs as many empty lines as it
+/// stands for; next to a more-indented line one break is kept as it is, so
+/// one fewer.
+pub(crate) fn folded_lines(content: &str) -> Vec<&str> {
+    let spaced = |l: &str| l.starts_with([' ', '\t']);
+    let mut lines: Vec<&str> = Vec::new();
+    let mut prev: Option<&str> = None;
+    let mut empties = 0usize;
+    for l in content.split('\n') {
+        if l.is_empty() {
+            empties = empties.saturating_add(1);
+            if prev.is_none() {
+                lines.push(l);
+            }
+            continue;
+        }
+        if let Some(p) = prev {
+            let m = empties.saturating_add(1);
+            let extra = if spaced(p) || spaced(l) {
+                m.saturating_sub(1)
+            } else {
+                m
+            };
+            lines.extend(std::iter::repeat_n("", extra));
+        }
+        lines.push(l);
+        prev = Some(l);
+        empties = 0;
+    }
+    lines
 }
 
 /// Writes `null`.

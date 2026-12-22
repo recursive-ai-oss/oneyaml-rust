@@ -17,6 +17,17 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 
 ## Unreleased
 
+### Added
+
+- Edits that choose a style: `NodeMut::set_styled`, `insert_styled`,
+  `push_styled`, `insert_at_styled` and `replace_at_styled` write a value with
+  plain, single-quoted, double-quoted, literal or folded scalars and block or
+  flow collections (`NodeStyle`). A `StyleRequest` also styles the nodes
+  inside the value, by path. A style that cannot hold a value falls back to
+  one that can; the value is always read back as given.
+- `NodeMut::insert_entry_at` and `insert_entry_at_styled`: insert a new
+  mapping entry at a position.
+
 ### Fixed
 
 - Reading after an edit was much slower in 1.3.0 than in 1.2.0 for wide

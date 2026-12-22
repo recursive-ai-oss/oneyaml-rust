@@ -41,11 +41,14 @@ use super::key::{self, AsKey, KeyArg};
 use super::path_arg::{self, IntoPath};
 use super::place::{self, Coll, SlotKind};
 use super::render::{BlockStyle, Render, multiline, reindent};
+use super::style::NodeStyle;
 use super::view::KeyQuery;
 use super::{CommentId, Document, EditError, NodeId, NodeKind, NodeRef, ScalarStyle};
 use crate::emit::scalar::Quote;
 use crate::error::Error;
 use crate::value::{Mapping, Value};
+
+mod styled;
 
 /// A syntax-tree handle (never in a public signature).
 type TreeId = oneyaml_syntax::tree::NodeId;
@@ -1332,7 +1335,7 @@ impl Document {
             Some(c) if layout => place::infer(c, settings.get_emit()),
             _ => settings.get_emit().clone(),
         };
-        let r = Render::new(settings, &emit, self.nl())?;
+        let r = Render::new(settings, &emit, self.nl())?.with_styles(self.styles.clone());
         // New text follows the document's own schema: a string is quoted
         // when the document would read it as another type, not whenever
         // some other YAML reader might (`yes` is a string in YAML 1.2). A
@@ -2702,7 +2705,11 @@ impl Document {
         keep: bool,
     ) -> Result<TreeId, EditError> {
         match self.op_replace_with(target, v, forced, false, keep) {
-            Err(e) if retry_flat(&e) && forced.is_none() && multiline(v) => {
+            Err(e)
+                if retry_flat(&e)
+                    && forced.is_none()
+                    && (multiline(v) || self.styles.is_some()) =>
+            {
                 self.op_replace_with(target, v, forced, true, keep)
             }
             r => r,
@@ -2734,6 +2741,7 @@ impl Document {
             self.check_region(&[n], n.parent())?;
             // (Whether it is a key is asked only of an equal value.)
             self.means(n, v)
+                && self.written_as_requested(n, v)
                 && !n
                     .parent()
                     .filter(|p| Coll::of(*p).is_some_and(Coll::is_map))
@@ -2860,7 +2868,9 @@ impl Document {
             carried = Some(self.replace_carry(n, slot.first, slot.last, keep)?);
             let anchor = node_props(n, v);
             let context = n.parent().filter(|p| Coll::of(*p).is_some());
-            let render = self.render(context, flat, wants_layout(v))?;
+            // A requested style can need the document's layout.
+            let layout = wants_layout(v) || self.styles.is_some();
+            let render = self.render(context, flat, layout)?;
             // A string set over an existing node is quoted when the
             // document's own schema reads it as another type, not whenever
             // some YAML reader might (`yes` is a string in YAML 1.2).
@@ -2871,11 +2881,16 @@ impl Document {
             };
             let block = matches!(v.untag_ref(), Value::Sequence(s) if !s.is_empty())
                 || matches!(v.untag_ref(), Value::Mapping(m) if !m.is_empty());
+            let block = block && self.root_style() != Some(NodeStyle::Flow);
             let compact = block && !v.is_tagged();
             // Style inference: a string replacing a quoted scalar keeps its
             // quotes when they can hold it.
             let kept = match (forced, v) {
-                (None, Value::String(sv)) if n.kind() == SyntaxKind::Scalar => {
+                // (A requested scalar style replaces the inferred one.)
+                (None, Value::String(sv))
+                    if n.kind() == SyntaxKind::Scalar
+                        && self.root_style().and_then(NodeStyle::scalar).is_none() =>
+                {
                     let style = NodeRef::new(self, n).as_scalar().map(|x| x.style());
                     match style {
                         Some(st @ (ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted)) => {
@@ -3316,7 +3331,8 @@ impl Document {
         } else {
             (None, None)
         };
-        let render = self.render(Some(coll), flat, layout_wanted(payload))?;
+        let layout = layout_wanted(payload) || self.styles.is_some();
+        let render = self.render(Some(coll), flat, layout)?;
         let render = render.with_quotes(key_quote, value_quote);
         let flow = kind.is_flow();
         let key_text = |k: &str| render.key(k, flow);
@@ -3537,7 +3553,8 @@ impl Document {
         // its neighbours, unless they cannot be written
         // there (after a `|+` scalar they would be its content);
         // multi-line strings are `|` blocks where the context permits.
-        let multi = matches!(payload, Payload::Value(v) | Payload::Entry(_, v) if multiline(v));
+        let multi = matches!(payload, Payload::Value(v) | Payload::Entry(_, v) if multiline(v))
+            || self.styles.is_some();
         // Then a re-inserted entry's leading comment lines at its own column
         // (as the baseline wrote them), when theirs would give them to another
         // owner there (a deeper collection's footer, rule 6).
