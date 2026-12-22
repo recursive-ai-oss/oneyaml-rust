@@ -1,15 +1,17 @@
 //! Key and position lookups in **wide** collections in O(log width), never
-//! O(width), once the collection is read more than a few times.
+//! O(width): from the first read, except in a mapping of short entries,
+//! which is scanned a few times first.
 //!
 //! A mapping or sequence with at least [`WIDE`] YAML nodes gets, on a
-//! key- or position-addressed lookup after [`LINEAR_READS`] earlier ones, a
-//! **lookup index** ([`CollIndex`]); smaller collections are read linearly,
-//! as before (the scan is bounded by the constant), and so is a wide one
-//! for its first reads: a scan of w entries costs a fraction of the index
-//! build, so a collection read once or twice (one edit does a few lookups)
-//! never pays for an index, and one read often pays for it after at most
-//! [`LINEAR_READS`] scans. The count of those reads is one small entry per
-//! wide collection, dropped with its collection. The index holds:
+//! key- or position-addressed lookup, a **lookup index** ([`CollIndex`]);
+//! smaller collections are read linearly (the scan is bounded by the
+//! constant). A sequence, and a mapping of long entries, get it on their
+//! first read, so an edit's own lookup leaves it standing and the reads
+//! after the edit do not walk the collection again. A wide mapping of short
+//! entries is scanned for its first [`LINEAR_READS`] reads instead: its
+//! build classes every key and costs several scans, more than one edit's
+//! few lookups. The count of those reads is one small entry per such
+//! mapping, dropped with it. The index holds:
 //!
 //! * the collection's YAML nodes in order, in an implicit treap (an
 //!   order-statistics tree: k-th item and insertion/removal at a position
@@ -91,29 +93,26 @@ impl Slot {
 /// costs a constant.
 pub(super) const WIDE: usize = 64;
 
-/// How many reads of a wide collection are answered by the linear scan
-/// before its index is built, at most. A scan of small entries costs about
+/// How many reads of a wide mapping of short entries are answered by the
+/// linear scan before its index is built. A scan of short keys costs about
 /// a fifth of the build (measured: 8 lookups' scans of 3,700 short keys
-/// against one build), so a collection read a few times (one edit does a
+/// against one build), so a mapping read a few times (one edit does a
 /// handful of lookups) never pays for an index. The price of waiting is paid
-/// by a collection read just over this many times: its scans and the build
-/// together cost about 2.6 times the build alone (measured, short keys);
-/// fewer reads cost less than the build, more reads amortise both. Large
-/// entries make a scan about as dear as the build, so they get fewer scans
-/// ([`linear_reads`]): one for entries of 1 KiB, never fewer than one.
+/// by one read just over this many times: its scans and the build together
+/// cost about 2.6 times the build alone (measured); fewer reads cost less
+/// than the build, more reads amortise both.
 pub(super) const LINEAR_READS: u8 = 8;
 
-/// The scans a wide collection gets before its index, from the source
-/// bytes `first` of its first [`WIDE`] YAML nodes: [`LINEAR_READS`] while
-/// they average at most 64 bytes, fewer as they grow (one scan reads the
-/// text, as the build does), never none.
+/// The scans a wide mapping gets before its index, from the source bytes
+/// `first` of its first [`WIDE`] YAML nodes: [`LINEAR_READS`] while they
+/// average at most 64 bytes, none for longer ones (a scan walks each entry,
+/// so waiting saves little and repeats it after every edit).
 fn linear_reads(first: usize) -> u8 {
-    let allowed = usize::from(LINEAR_READS)
-        .saturating_mul(64)
-        .saturating_mul(WIDE)
-        .checked_div(first.max(1))
-        .unwrap_or(1);
-    u8::try_from(allowed.clamp(1, usize::from(LINEAR_READS))).unwrap_or(1)
+    if first <= WIDE.saturating_mul(64) {
+        LINEAR_READS
+    } else {
+        0
+    }
 }
 
 // ============================================================== treap
@@ -801,9 +800,9 @@ pub(super) struct Indexes {
     log: Vec<Op>,
     /// Edits reported since the last sweep of dead collections.
     touches: usize,
-    /// Reads of wide collections that have no index yet (see
-    /// [`LINEAR_READS`]): one small entry per such collection, dropped when
-    /// its index is built or its collection is gone.
+    /// Reads of wide mappings that have no index yet (see
+    /// [`LINEAR_READS`]): one small entry per such mapping, dropped when
+    /// its index is built or the mapping is gone.
     reads: BTreeMap<Slot, (u8, u8)>,
 }
 
@@ -1108,23 +1107,25 @@ impl Document {
     }
 
     /// Runs `f` on the lookup index of collection `coll`, building it
-    /// first when `coll` is wide ([`WIDE`]) and has been read more than
-    /// [`LINEAR_READS`] times (any width, at once, when `force`).
+    /// first when `coll` is wide ([`WIDE`]), for a mapping of short entries
+    /// only once it has been read more than [`LINEAR_READS`] times (any
+    /// width, at once, when `force`).
     /// `None`: no index (a narrow collection: read linearly), or `f` found
     /// the index inconsistent with the tree (it is dropped: never a
     /// stale answer; a bug, caught by `debug_assert!`).
     ///
     /// Cost, for a collection of w YAML nodes: O(1) with an index to find
     /// (O(log c) for c indexed collections, plus the lock). Without one:
-    /// O(min(w, [`WIDE`])) to see whether it is wide, and for a wide one
-    /// the caller's scan, O(w), for its first [`LINEAR_READS`] reads, then
-    /// the build, once: O(w) times the work to class a key (O(its text) for
+    /// O(min(w, [`WIDE`])) to see whether it is wide, and for a wide
+    /// mapping of short entries the caller's scan, O(w), for its first
+    /// [`LINEAR_READS`] reads. Then, for every wide collection, the build,
+    /// once: O(w) times the work to class a key (O(its text) for
     /// a key whose text settles its meaning, a resolution otherwise)
     /// and O(1) expected per node for the position tree and the digest
     /// table. Retained: 16 bytes per node and about 17 per scalar key for an
-    /// index; before it, one 9-byte entry for the collection in the read
-    /// count (at most one per wide collection, so one per 64 nodes of text at
-    /// most), dropped when the index is built or the collection is gone.
+    /// index; before it, one 9-byte entry for a mapping that is still scanned
+    /// (at most one per wide mapping, so one per 64 nodes of text at most),
+    /// dropped when the index is built or the mapping is gone.
     ///
     /// Also in a document with errors. Its reads go
     /// through the nodes presented in place of the error regions, as the
@@ -1156,7 +1157,13 @@ impl Document {
                         break;
                     }
                 }
-                if n < WIDE || !g.worth_building(id, linear_reads(bytes)) {
+                if n < WIDE {
+                    return None;
+                }
+                // A sequence has no keys to class: its build costs about
+                // a scan or two, so it never waits.
+                let scans = if mapping { linear_reads(bytes) } else { 0 };
+                if scans > 0 && !g.worth_building(id, scans) {
                     return None;
                 }
             }
@@ -1666,14 +1673,14 @@ mod tests {
         assert!(doc.check_lookup_indexes().is_err());
     }
 
-    /// The scans a wide collection gets fall with the size of its entries.
+    /// A wide mapping is scanned before its index only while its entries are
+    /// short.
     #[test]
-    fn linear_reads_fall_with_entry_size() {
+    fn only_short_entries_are_scanned_first() {
         assert_eq!(linear_reads(0), LINEAR_READS);
         assert_eq!(linear_reads(64 * WIDE), LINEAR_READS);
-        assert_eq!(linear_reads(128 * WIDE), 4);
-        assert_eq!(linear_reads(1_100 * WIDE), 1);
-        assert_eq!(linear_reads(usize::MAX), 1);
+        assert_eq!(linear_reads(64 * WIDE + 1), 0);
+        assert_eq!(linear_reads(usize::MAX), 0);
     }
 
     /// Reads the root of `doc` until its lookup index stands.
