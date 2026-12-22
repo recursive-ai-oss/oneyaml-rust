@@ -1021,7 +1021,6 @@ fn the_later_rule_for_a_node_wins() {
         r.insert_styled("a", &text, styles).unwrap();
     });
     assert_eq!(out, src);
-    // (24 s when each rule read the string.)
     assert!(started.elapsed().as_secs() < 10);
 }
 
