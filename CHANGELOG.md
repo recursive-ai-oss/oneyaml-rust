@@ -58,6 +58,12 @@ changed.
   error in the content of a literal or folded block scalar, and in the name or
   parameters of a reserved directive. Both were accepted. The error is the new
   code `Y0036`, at the first such character; in a comment it stays `Y0034`.
+- Replacing a value could drop its anchor, leaving its aliases naming
+  nothing, when the node was written with a tag before the anchor
+  (`a: !l &x v`) and the new value did not keep the tag. The anchor is now
+  kept, as it is when it comes first. Where the old value holds a comment
+  that has no place beside the kept anchor, such an edit is refused, also as
+  when the anchor comes first.
   A recovering parse reports it, keeps the text as written and goes on.
   Quoted scalars are unchanged: they allow every character from U+0020 up.
 

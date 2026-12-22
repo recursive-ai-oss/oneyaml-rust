@@ -437,7 +437,12 @@ fn node_props(n: TreeNode<'_>, v: &Value) -> Option<String> {
     for c in n.children() {
         match c.kind() {
             SyntaxKind::Anchor => out.push(c.text().into_owned()),
-            SyntaxKind::Tag if keep_tag => out.push(c.text().into_owned()),
+            // A tag that goes must not end the walk: the anchor may follow it.
+            SyntaxKind::Tag => {
+                if keep_tag {
+                    out.push(c.text().into_owned());
+                }
+            }
             SyntaxKind::Whitespace | SyntaxKind::LineBreak | SyntaxKind::Comment => {}
             _ => break,
         }
