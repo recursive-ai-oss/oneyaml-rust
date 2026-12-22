@@ -1089,8 +1089,9 @@ impl Document {
     /// (O(log c) for c indexed collections, plus the lock). Without one:
     /// O(min(w, [`WIDE`])) to see whether it is wide, and for a wide
     /// mapping of short entries the caller's scan, O(w), for its first
-    /// lookup. Then, for every wide collection, the build: O(w) times the work to class a key (O(its text) for
-    /// a key whose text settles its meaning, a resolution otherwise)
+    /// lookup. Then, for every wide collection, the build: O(w) times the
+    /// work to class a key (O(its text) for a key whose text settles its
+    /// meaning, a resolution otherwise)
     /// and O(1) expected per node for the position tree and the digest
     /// table. Retained: 16 bytes per node and about 17 per scalar key for an
     /// index; and one 4-byte entry for each walked mapping (at most one per
