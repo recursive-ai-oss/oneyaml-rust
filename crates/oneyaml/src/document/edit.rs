@@ -6251,9 +6251,9 @@ impl Document {
             // entry's), rewriting them with the node.
             let own_compact = matches!(slot.kind, SlotKind::Own { .. })
                 && matches!(Coll::of(n), Some(Coll::BlockMap | Coll::BlockSeq))
-                // (Its first token, not its text: reading the text would cost
-                // O(node).)
-                && !cm::first_token(n).is_some_and(|t| t.text().starts_with(['!', '[', '{']));
+                // (A tag of its own, not one that starts its first entry:
+                // an anchor on that line would be the key's or item's.)
+                && n.tag().is_none();
             // (Only when those lines stand at the node's column, where the
             // anchor's line goes.)
             let first = match pc.as_ref().and_then(|p| p.lead) {
@@ -6340,10 +6340,10 @@ impl Document {
                 Ok(new)
             }
             (None, Some(new)) => {
-                let compact = !node_text.starts_with(['!', '[', '{'])
-                    && self.tree().get(target).is_ok_and(|n| {
-                        matches!(Coll::of(n), Some(Coll::BlockMap | Coll::BlockSeq))
-                    });
+                let compact = self.tree().get(target).is_ok_and(|n| {
+                    n.tag().is_none()
+                        && matches!(Coll::of(n), Some(Coll::BlockMap | Coll::BlockSeq))
+                });
                 // The node's own column: its continuation lines keep theirs.
                 // (Read only for a block collection: the column costs a line
                 // read.)
@@ -6481,12 +6481,9 @@ impl Document {
                 return Ok(None);
             };
             let entry = fc.kind().is_yaml_node() || fc.kind() == SyntaxKind::SequenceEntry;
-            // As the rewrite decides (`compact`): a root whose text starts
-            // with a tag or a flow collection (its first key's) gets the
-            // anchor on its first line instead.
-            let Some(b) =
-                cm::first_token(fc).filter(|b| entry && !b.text().starts_with(['!', '[', '{']))
-            else {
+            // As the rewrite decides (`compact`): a root with a tag of its
+            // own gets the anchor on the tag's line instead.
+            let Some(b) = cm::first_token(fc).filter(|_| entry) else {
                 return Ok(None);
             };
             let map = Coll::of(n) == Some(Coll::BlockMap);

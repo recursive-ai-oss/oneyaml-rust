@@ -64,6 +64,8 @@ changed.
   kept, as it is when it comes first. Where the old value holds a comment
   that has no place beside the kept anchor, such an edit is refused, also as
   when the anchor comes first.
+- `set_anchor` on a block mapping whose first key starts with a tag or a flow
+  collection put the anchor on that key instead.
   A recovering parse reports it, keeps the text as written and goes on.
   Quoted scalars are unchanged: they allow every character from U+0020 up.
 
