@@ -1,8 +1,10 @@
 //! What key lookups and edit validation read, counted instead of timed:
 //!
 //! * a lookup of a short key never decodes a long key it passes;
-//! * the index of a wide mapping of short entries is built after a few reads,
-//!   not on the first, and `is_indexed` says so without building it;
+//! * the index of a wide mapping of short entries is built by the second
+//!   lookup, not the first, and `is_indexed` says so without building it;
+//! * a refused patch between reads does not leave a wide mapping walked by
+//!   every one;
 //! * a wide sequence, and a wide mapping of long entries, are indexed on the
 //!   first read, so reads after an edit do not walk them again;
 //! * the text re-read to validate an edit depends on the edited region, not
@@ -87,7 +89,7 @@ fn a_long_key_is_still_found_by_what_it_means() {
 }
 
 #[test]
-fn a_wide_mapping_is_indexed_after_a_few_reads() {
+fn a_wide_mapping_of_short_entries_is_indexed_by_the_second_lookup() {
     let mut s = String::new();
     for i in 0..100 {
         writeln!(s, "k{i}: {i}").unwrap();
@@ -98,9 +100,7 @@ fn a_wide_mapping_is_indexed_after_a_few_reads() {
     assert_eq!(root.get("k99").unwrap().text(), "99");
     assert!(!root.is_indexed(), "one read is a scan");
     assert!(!root.is_indexed(), "asking builds nothing");
-    for _ in 0..20 {
-        assert_eq!(root.get("k50").unwrap().text(), "50");
-    }
+    assert_eq!(root.get("k50").unwrap().text(), "50");
     assert!(root.is_indexed());
     // A narrow mapping never has one.
     let small = Document::parse("a: 1\nb: 2\n").unwrap();
@@ -495,5 +495,71 @@ fn reads_after_an_edit_do_not_walk_a_wide_collection_again() {
             ],
         );
         assert!(work < 400, "{n} entries: {work} steps for two reads");
+    }
+}
+
+#[test]
+fn reads_after_an_edit_do_not_each_walk_a_wide_mapping_of_short_entries() {
+    for n in [200usize, 2_000] {
+        let mut scalars = String::new();
+        let mut maps = String::new();
+        for i in 0..n {
+            writeln!(scalars, "key{i}: {i}").unwrap();
+            writeln!(maps, "svc{i}:\n  value: {i}").unwrap();
+        }
+        for (src, stem, tail) in [(scalars, "key", ""), (maps, "svc", ".value")] {
+            let mut doc = Document::parse(src).unwrap();
+            let at = |i: usize| format!("{stem}{i}{tail}");
+            doc.set_path(at(n / 2).as_str(), 5).unwrap();
+            let _ = take_work();
+            for i in 0..2 {
+                assert!(doc.get_path(at(n - 1 - i).as_str()).is_some());
+            }
+            let first = take_work();
+            for i in 0..10 {
+                assert!(doc.get_path(at(n - 1 - i).as_str()).is_some());
+            }
+            let later = take_work();
+            eprintln!("{stem} {n}: {first} then {later}");
+            assert!(later < 2_000, "{n} {stem}: {later} steps for ten reads");
+        }
+    }
+}
+
+/// A patch that is refused after it has looked keys up takes back what it
+/// built, an index included. The reads after it must build one that stays.
+#[test]
+fn a_refused_patch_does_not_leave_a_wide_mapping_walked_by_every_read() {
+    use oneyaml::Patch;
+    let n = 500usize;
+    let mut src = String::new();
+    for i in 0..n {
+        writeln!(src, "k{i}: {i}").unwrap();
+    }
+    // The lookups the patch makes before it is refused, and the reads made
+    // between two patches.
+    for adds in [1usize, 2, 4] {
+        let mut ops: Vec<String> = (0..adds)
+            .map(|i| format!(r#"{{"op":"add","path":"/new{i}","value":1}}"#))
+            .collect();
+        ops.push(r#"{"op":"remove","path":"/zz/1"}"#.to_owned());
+        let patch = Patch::from_json(&format!("[{}]", ops.join(","))).unwrap();
+        for reads in 1..=9usize {
+            let mut doc = Document::parse(src.as_str()).unwrap();
+            for round in 0..6 {
+                let _ = take_work();
+                for r in 0..reads {
+                    let key = format!("k{}", (round * 31 + r * 17) % n);
+                    assert!(doc.get_path(key.as_str()).is_some());
+                }
+                let work = take_work();
+                // The first two rounds may walk and build.
+                assert!(
+                    round < 2 || work < n as u64,
+                    "{adds} adds, {reads} reads, round {round}: {work} steps"
+                );
+                assert!(doc.apply_patch(&patch).is_err());
+            }
+        }
     }
 }
