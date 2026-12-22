@@ -804,8 +804,8 @@ impl<'d> MappingRef<'d> {
 
     /// Whether this mapping's lookup index is built now. Asking never
     /// builds it: a wide mapping (64 or more keys and values) gets its
-    /// index on its first read when its entries are long, else after a few
-    /// reads answered by a scan of the entries; a narrow one never has one,
+    /// index on its first lookup when its entries are long, else on the
+    /// second (the first walks the entries); a narrow one never has one,
     /// and edits that remove
     /// the mapping's entries or change its directives may drop it. With the
     /// index, key lookups, [`MappingRef::len`] and entries by position cost
@@ -824,7 +824,7 @@ impl<'d> MappingRef<'d> {
     /// let doc = Document::parse(text).unwrap();
     /// let root = doc.root().unwrap().as_mapping().unwrap();
     /// assert!(!root.is_indexed());
-    /// for _ in 0..20 {
+    /// for _ in 0..2 {
     ///     assert!(root.get("k99").is_some());
     /// }
     /// assert!(root.is_indexed());
@@ -834,8 +834,8 @@ impl<'d> MappingRef<'d> {
         self.0.doc.has_lookup_index(self.0.node)
     }
 
-    /// Number of entries as written. O(1) for a wide mapping (its lookup
-    /// index), else O(entries).
+    /// Number of entries as written. O(1) for a wide mapping once it has its
+    /// lookup index ([`MappingRef::is_indexed`]), else O(entries).
     #[must_use]
     pub fn len(self) -> usize {
         let indexed = self

@@ -1,17 +1,16 @@
 //! Key and position lookups in **wide** collections in O(log width), never
-//! O(width): from the first read, except in a mapping of short entries,
-//! which is scanned a few times first.
+//! O(width): from the first lookup, except in a mapping of short entries,
+//! which the first one walks.
 //!
 //! A mapping or sequence with at least [`WIDE`] YAML nodes gets, on a
 //! key- or position-addressed lookup, a **lookup index** ([`CollIndex`]);
 //! smaller collections are read linearly (the scan is bounded by the
 //! constant). A sequence, and a mapping of long entries, get it on their
-//! first read, so an edit's own lookup leaves it standing and the reads
-//! after the edit do not walk the collection again. A wide mapping of short
-//! entries is scanned for its first [`LINEAR_READS`] reads instead: its
-//! build classes every key and costs several scans, more than one edit's
-//! few lookups. The count of those reads is one small entry per such
-//! mapping, dropped with it. The index holds:
+//! first lookup. A wide mapping of short entries is walked by its first
+//! lookup and indexed by the next: its build classes every key and costs
+//! several walks, and one edit of an existing key looks up once. Which
+//! mappings have been walked is one small entry each, kept until the mapping
+//! is gone. The index holds:
 //!
 //! * the collection's YAML nodes in order, in an implicit treap (an
 //!   order-statistics tree: k-th item and insertion/removal at a position
@@ -57,7 +56,7 @@
 //! Every operation is a loop (the treap's splits and merges keep an
 //! explicit path).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::PoisonError;
 
@@ -93,26 +92,13 @@ impl Slot {
 /// costs a constant.
 pub(super) const WIDE: usize = 64;
 
-/// How many reads of a wide mapping of short entries are answered by the
-/// linear scan before its index is built. A scan of short keys costs about
-/// a fifth of the build (measured: 8 lookups' scans of 3,700 short keys
-/// against one build), so a mapping read a few times (one edit does a
-/// handful of lookups) never pays for an index. The price of waiting is paid
-/// by one read just over this many times: its scans and the build together
-/// cost about 2.6 times the build alone (measured); fewer reads cost less
-/// than the build, more reads amortise both.
-pub(super) const LINEAR_READS: u8 = 8;
-
-/// The scans a wide mapping gets before its index, from the source bytes
-/// `first` of its first [`WIDE`] YAML nodes: [`LINEAR_READS`] while they
-/// average at most 64 bytes, none for longer ones (a scan walks each entry,
-/// so waiting saves little and repeats it after every edit).
-fn linear_reads(first: usize) -> u8 {
-    if first <= WIDE.saturating_mul(64) {
-        LINEAR_READS
-    } else {
-        0
-    }
+/// Whether a wide mapping's entries are short, from the source bytes `first`
+/// of its first [`WIDE`] YAML nodes: at most 64 bytes a node on average.
+/// Only such a mapping is walked by a lookup before it is indexed: a walk
+/// steps over each entry whatever its length, so for longer ones waiting
+/// saves little.
+fn short_entries(first: usize) -> bool {
+    first <= WIDE.saturating_mul(64)
 }
 
 // ============================================================== treap
@@ -800,10 +786,11 @@ pub(super) struct Indexes {
     log: Vec<Op>,
     /// Edits reported since the last sweep of dead collections.
     touches: usize,
-    /// Reads of wide mappings that have no index yet (see
-    /// [`LINEAR_READS`]): one small entry per such mapping, dropped when
-    /// its index is built or the mapping is gone.
-    reads: BTreeMap<Slot, (u8, u8)>,
+    /// The wide mappings of short entries a lookup has walked. An entry
+    /// stays while its mapping does, also once the index is built: an index
+    /// built in an edit group that is rolled back goes with it, and the next
+    /// lookup must build one that stays, not walk again.
+    walked: BTreeSet<Slot>,
 }
 
 impl Default for Indexes {
@@ -815,7 +802,7 @@ impl Default for Indexes {
             next_generation: 0,
             log: Vec::new(),
             touches: 0,
-            reads: BTreeMap::new(),
+            walked: BTreeSet::new(),
         }
     }
 }
@@ -856,21 +843,6 @@ impl Indexes {
 
     fn drop_all(&mut self) {
         self.map.clear();
-        self.reads.clear();
-    }
-
-    /// Counts a read of the wide collection `coll`, which has no index:
-    /// `true` once it has been read as many times as `limit` allows (set by
-    /// its first read), from when its index is worth building (and its count
-    /// is dropped).
-    fn worth_building(&mut self, coll: Slot, limit: u8) -> bool {
-        let (n, allowed) = self.reads.entry(coll).or_insert((0, limit));
-        if *n >= *allowed {
-            self.reads.remove(&coll);
-            return true;
-        }
-        *n = n.saturating_add(1);
-        false
     }
 
     pub(super) fn drop_one(&mut self, coll: Slot) {
@@ -1053,7 +1025,7 @@ impl Indexes {
         if self.touches > self.map.len().saturating_mul(2).saturating_add(16) {
             self.touches = 0;
             self.map.retain(|id, _| live(*id));
-            self.reads.retain(|id, _| live(*id));
+            self.walked.retain(|id| live(*id));
         }
     }
 }
@@ -1108,8 +1080,7 @@ impl Document {
 
     /// Runs `f` on the lookup index of collection `coll`, building it
     /// first when `coll` is wide ([`WIDE`]), for a mapping of short entries
-    /// only once it has been read more than [`LINEAR_READS`] times (any
-    /// width, at once, when `force`).
+    /// only from its second lookup (any width, at once, when `force`).
     /// `None`: no index (a narrow collection: read linearly), or `f` found
     /// the index inconsistent with the tree (it is dropped: never a
     /// stale answer; a bug, caught by `debug_assert!`).
@@ -1118,14 +1089,13 @@ impl Document {
     /// (O(log c) for c indexed collections, plus the lock). Without one:
     /// O(min(w, [`WIDE`])) to see whether it is wide, and for a wide
     /// mapping of short entries the caller's scan, O(w), for its first
-    /// [`LINEAR_READS`] reads. Then, for every wide collection, the build,
-    /// once: O(w) times the work to class a key (O(its text) for
+    /// lookup. Then, for every wide collection, the build: O(w) times the work to class a key (O(its text) for
     /// a key whose text settles its meaning, a resolution otherwise)
     /// and O(1) expected per node for the position tree and the digest
     /// table. Retained: 16 bytes per node and about 17 per scalar key for an
-    /// index; before it, one 9-byte entry for a mapping that is still scanned
-    /// (at most one per wide mapping, so one per 64 nodes of text at most),
-    /// dropped when the index is built or the mapping is gone.
+    /// index; and one 4-byte entry for each walked mapping (at most one per
+    /// wide mapping, so one per 64 nodes of text at most), dropped when the
+    /// mapping is gone.
     ///
     /// Also in a document with errors. Its reads go
     /// through the nodes presented in place of the error regions, as the
@@ -1161,9 +1131,8 @@ impl Document {
                     return None;
                 }
                 // A sequence has no keys to class: its build costs about
-                // a scan or two, so it never waits.
-                let scans = if mapping { linear_reads(bytes) } else { 0 };
-                if scans > 0 && !g.worth_building(id, scans) {
+                // a walk or two, so it never waits.
+                if mapping && short_entries(bytes) && g.walked.insert(id) {
                     return None;
                 }
             }
@@ -1673,19 +1642,18 @@ mod tests {
         assert!(doc.check_lookup_indexes().is_err());
     }
 
-    /// A wide mapping is scanned before its index only while its entries are
-    /// short.
+    /// Only a mapping of short entries is walked before it is indexed.
     #[test]
-    fn only_short_entries_are_scanned_first() {
-        assert_eq!(linear_reads(0), LINEAR_READS);
-        assert_eq!(linear_reads(64 * WIDE), LINEAR_READS);
-        assert_eq!(linear_reads(64 * WIDE + 1), 0);
-        assert_eq!(linear_reads(usize::MAX), 0);
+    fn short_entries_are_at_most_64_bytes_a_node() {
+        assert!(short_entries(0));
+        assert!(short_entries(64 * WIDE));
+        assert!(!short_entries(64 * WIDE + 1));
+        assert!(!short_entries(usize::MAX));
     }
 
     /// Reads the root of `doc` until its lookup index stands.
     fn build_index(doc: &Document) {
-        for _ in 0..=LINEAR_READS {
+        for _ in 0..2 {
             assert!(doc.get("k79").is_some());
         }
         assert!(!doc.shared.lookups.lock().unwrap().is_empty());
