@@ -31,7 +31,9 @@ use crate::value::Value;
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeStyle {
-    /// An unquoted scalar.
+    /// An unquoted scalar, where the document reads the text as that
+    /// string. A `yes` in a YAML 1.2 document can be plain, although a new
+    /// string written without a style is quoted for older readers.
     Plain,
     /// A `'…'` scalar.
     SingleQuoted,
@@ -85,7 +87,8 @@ impl From<ScalarStyle> for NodeStyle {
 /// written that way (`"80"` also finds the key `80`); an index segment
 /// names a sequence item, or the integer key of a mapping. A path that names
 /// nothing in the value is ignored. When a node is named twice, the later
-/// style wins.
+/// style wins. Only values are styled: mapping keys are written as by the
+/// unstyled edit.
 ///
 /// ```
 /// use oneyaml::{Document, NodeStyle, StyleRequest, path};
