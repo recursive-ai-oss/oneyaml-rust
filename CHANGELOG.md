@@ -19,15 +19,21 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 
 ### Fixed
 
-- Reading after an edit was much slower in 1.3.0 than in 1.2.0 for a wide
-  sequence, or a wide mapping of long entries: each of the first reads
-  walked the collection. Both are indexed on the first read again, and edit
-  scripts on large lists and Helm-style values files are faster too. A single
-  read by position or `len` of such a collection costs what it did in 1.2.0.
-  Not changed: in a wide mapping of short entries (about 64 bytes a key or
-  value or less), up to eight lookups per document still walk the mapping
-  before its index is built, so the first reads after an edit stay slower
-  than in 1.2.0. This is what keeps a single edit of such a mapping cheap.
+- Reading after an edit was much slower in 1.3.0 than in 1.2.0 for wide
+  collections (64 items, or 32 entries, or more): the first few reads each
+  walked the collection. A sequence, and a mapping of long entries, are
+  indexed on the first lookup again. A mapping of short entries (about 64
+  bytes a key or value or less) is walked once and indexed on its next
+  lookup. Edit scripts on large lists and Helm-style values files are faster
+  too.
+- A patch refused after looking keys up could leave a wide mapping to be
+  walked again by every round of reads and refused patches, never keeping its
+  index.
+- The cost, compared with 1.3.0: a single edit, read by position or `len` of
+  a long sequence or a mapping of long entries goes back to what it cost in
+  1.2.0. So does anything that looks a wide mapping of short entries up twice
+  or more, such as an edit script with two edits of a large flat mapping. A
+  single edit of an existing key there stays as cheap as in 1.3.0.
 
 ## 1.3.0 — 2026-12-18
 
