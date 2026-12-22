@@ -515,12 +515,11 @@ fn reads_after_an_edit_do_not_each_walk_a_wide_mapping_of_short_entries() {
             for i in 0..2 {
                 assert!(doc.get_path(at(n - 1 - i).as_str()).is_some());
             }
-            let first = take_work();
+            let _ = take_work();
             for i in 0..10 {
                 assert!(doc.get_path(at(n - 1 - i).as_str()).is_some());
             }
             let later = take_work();
-            eprintln!("{stem} {n}: {first} then {later}");
             assert!(later < 2_000, "{n} {stem}: {later} steps for ten reads");
         }
     }
