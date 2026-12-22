@@ -3,10 +3,12 @@
 //! node already is written as asked.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use oneyaml_core::{Path, PathSegment};
 
 use super::ScalarStyle;
+use crate::resolve::{Resolved, Resolver, Style as ResolveStyle, TagInput};
 use crate::value::Value;
 
 /// How one node of a value an edit writes should be laid out.
@@ -24,7 +26,10 @@ use crate::value::Value;
 ///   stay what they are;
 /// - a block collection inside a flow collection is written in flow style,
 ///   as is an empty collection (`[]`, `{}`);
-/// - a style for the other kind of node is ignored.
+/// - a style for the other kind of node is ignored;
+/// - where the document cannot take the value as asked (for example next to
+///   comments), it is written on one line, and failing that without any of
+///   the styles. A styled edit is refused only where the plain edit is.
 ///
 /// See [`NodeMut::set_styled`](crate::NodeMut::set_styled), and
 /// [`StyleRequest`] to style the nodes inside a collection.
@@ -83,8 +88,9 @@ impl From<ScalarStyle> for NodeStyle {
 /// request owns its data.
 ///
 /// In a path, the empty path is the value itself; a key segment names a
-/// mapping entry by a string key, or by a number, boolean or `null` key
-/// written that way (`"80"` also finds the key `80`); an index segment
+/// mapping entry by a string key, or else by the key the document reads that
+/// text as when it is a plain scalar (`"80"` and `"0x50"` also find the key
+/// `80`); an index segment
 /// names a sequence item, or the integer key of a mapping. A path that names
 /// nothing in the value is ignored. When a node is named twice, the later
 /// style wins. Only values are styled: mapping keys are written as by the
@@ -175,46 +181,65 @@ impl FromIterator<(Path, NodeStyle)> for StyleRequest {
     }
 }
 
-/// A request resolved against one value being written: the style of each
+/// The request of the edit in progress, with the rules its document reads
+/// scalars by (which say what key a path segment names).
+#[derive(Clone)]
+pub(super) struct Styles {
+    pub(super) request: Arc<StyleRequest>,
+    pub(super) resolver: Resolver,
+}
+
+/// A request resolved against one value being written: one style for each
 /// node named, by the node's address. The value is borrowed for as long as
 /// the hints are, so an address names one node.
-pub(super) struct Hints<'v> {
+pub(super) struct Hints<'r, 'v> {
     styles: HashMap<usize, NodeStyle>,
-    value: core::marker::PhantomData<&'v Value>,
+    /// Each node named, once, with a path that names it.
+    nodes: HashMap<usize, (&'r Path, &'v Value)>,
 }
 
 fn address(v: &Value) -> usize {
     std::ptr::from_ref(v).addr()
 }
 
-impl<'v> Hints<'v> {
+impl<'r, 'v> Hints<'r, 'v> {
     /// Cost: the sum of the path lengths, never the size of the value.
-    pub(super) fn new(request: &StyleRequest, value: &'v Value) -> Self {
-        let mut styles = HashMap::new();
-        for (path, style) in request.rules() {
-            let Some(node) = value_at(value, path) else {
+    pub(super) fn new(styles: &'r Styles, value: &'v Value) -> Self {
+        let mut hints = Self {
+            styles: HashMap::new(),
+            nodes: HashMap::new(),
+        };
+        // In the order given, so the later of two rules for a node wins,
+        // however each one spells its path.
+        for (path, style) in styles.request.rules() {
+            let Some(node) = value_at(value, path, &styles.resolver) else {
                 continue;
             };
-            styles.insert(address(node), *style);
+            hints.styles.insert(address(node), *style);
+            hints.nodes.insert(address(node), (path, node));
             // A tagged node's content is written apart from its tag.
             if let Value::Tagged(t) = node {
-                styles.insert(address(&t.value), *style);
+                hints.styles.insert(address(&t.value), *style);
             }
         }
-        Self {
-            styles,
-            value: core::marker::PhantomData,
-        }
+        hints
     }
 
     /// The style asked for `v`, a node of the value the hints were made for.
     pub(super) fn get(&self, v: &Value) -> Option<NodeStyle> {
         self.styles.get(&address(v)).copied()
     }
+
+    /// Each node named, with a path to it and the style it gets.
+    pub(super) fn nodes(&self) -> impl Iterator<Item = (&'r Path, &'v Value, NodeStyle)> {
+        self.nodes
+            .values()
+            .filter_map(|&(path, v)| Some((path, v, self.get(v)?)))
+    }
 }
 
 /// The node of `value` at `path`.
-pub(super) fn value_at<'v>(value: &'v Value, path: &Path) -> Option<&'v Value> {
+fn value_at<'v>(value: &'v Value, path: &Path, resolver: &Resolver) -> Option<&'v Value> {
     path.segments()
         .iter()
         .try_fold(value, |v, segment| match (v.untag_ref(), segment) {
@@ -224,22 +249,21 @@ pub(super) fn value_at<'v>(value: &'v Value, path: &Path) -> Option<&'v Value> {
             }
             (Value::Mapping(m), PathSegment::Key(k)) => m
                 .get(&Value::from(k.as_str()))
-                .or_else(|| m.get(&typed_key(k)?)),
+                .or_else(|| m.get(&typed_key(k, resolver)?)),
             _ => None,
         })
 }
 
-/// The number, boolean or `null` written `text`, the other keys a key
-/// segment can name.
-pub(super) fn typed_key(text: &str) -> Option<Value> {
-    Some(match text {
-        "null" => Value::Null,
-        "true" => Value::Bool(true),
-        "false" => Value::Bool(false),
-        _ => match (text.parse::<i64>(), text.parse::<u64>()) {
-            (Ok(i), _) => Value::from(i),
-            (_, Ok(u)) => Value::from(u),
-            _ => Value::from(text.parse::<f64>().ok()?),
-        },
-    })
+/// What a plain scalar `text` is when it is not a string: the other keys a
+/// key segment can name.
+pub(super) fn typed_key(text: &str, resolver: &Resolver) -> Option<Value> {
+    match resolver
+        .resolve_scalar(TagInput::Absent, ResolveStyle::Plain, text)
+        .ok()?
+    {
+        Resolved::Null => Some(Value::Null),
+        Resolved::Bool(b) => Some(Value::Bool(b)),
+        Resolved::Number(n) => Some(Value::Number(n)),
+        _ => None,
+    }
 }

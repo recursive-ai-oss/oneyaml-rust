@@ -11,23 +11,39 @@ use oneyaml_core::Path;
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind};
 use serde::Serialize;
 
-use super::super::style::{StyleRequest, typed_key, value_at};
+use super::super::style::{Hints, NodeStyle, StyleRequest, Styles, typed_key};
 use super::{Document, EditError, NodeId, NodeMut, NodeRef, Payload, to_value, unsupported};
 use crate::document::key::{self, AsKey, KeyArg};
 use crate::document::view::KeyQuery;
+use crate::resolve::Resolver;
 use crate::value::Value;
 
 impl NodeMut<'_> {
-    /// Runs `edit` with `style` in force.
-    fn styled<R>(
+    /// Makes `edit` of `value` with `style` in force, and without it when
+    /// that is refused: a style is never a reason to refuse an edit.
+    fn styled<T: ?Sized + Serialize, R>(
         &mut self,
+        value: &T,
         style: StyleRequest,
-        edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
+        edit: impl Fn(&mut Self, &Value) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        self.doc.styles = (!style.is_empty()).then(|| Arc::new(style));
-        let result = edit(self);
-        self.doc.styles = None;
-        result
+        // Converted before the styles are set: the caller's `Serialize` can
+        // panic, and must not leave them on the document.
+        let value = to_value(value, self.doc)?;
+        // (A handle to nothing: the edit reports it.)
+        let resolver = self.doc.node(self.id).ok().map(NodeRef::resolver);
+        if let (false, Some(resolver)) = (style.is_empty(), resolver) {
+            self.doc.styles = Some(Styles {
+                request: Arc::new(style),
+                resolver,
+            });
+            let result = edit(self, &value);
+            self.doc.styles = None;
+            if result.is_ok() {
+                return result;
+            }
+        }
+        edit(self, &value)
     }
 
     /// [`NodeMut::set`], writing `value` in the style asked for.
@@ -59,7 +75,7 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<&mut Self, EditError> {
-        self.styled(style.into(), |n| n.set(value).map(|_| ()))?;
+        self.styled(&value, style.into(), |n, v| n.set(v).map(drop))?;
         Ok(self)
     }
 
@@ -86,7 +102,7 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<NodeMut<'_>, EditError> {
-        let id = self.styled(style.into(), |n| n.insert_id(&key::arg(&key), &value))?;
+        let id = self.styled(&value, style.into(), |n, v| n.insert_id(&key::arg(&key), v))?;
         Ok(self.at(id))
     }
 
@@ -146,8 +162,8 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<NodeMut<'_>, EditError> {
-        let id = self.styled(style.into(), |n| {
-            n.insert_entry_id(index, &key::arg(&key), &value)
+        let id = self.styled(&value, style.into(), |n, v| {
+            n.insert_entry_id(index, &key::arg(&key), v)
         })?;
         Ok(self.at(id))
     }
@@ -205,7 +221,7 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<NodeMut<'_>, EditError> {
-        let id = self.styled(style.into(), |n| n.push(value).map(|h| h.id()))?;
+        let id = self.styled(&value, style.into(), |n, v| n.push(v).map(|h| h.id()))?;
         Ok(self.at(id))
     }
 
@@ -230,7 +246,9 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<NodeMut<'_>, EditError> {
-        let id = self.styled(style.into(), |n| n.insert_at(index, value).map(|h| h.id()))?;
+        let id = self.styled(&value, style.into(), |n, v| {
+            n.insert_at(index, v).map(|h| h.id())
+        })?;
         Ok(self.at(id))
     }
 
@@ -255,7 +273,9 @@ impl NodeMut<'_> {
         value: T,
         style: impl Into<StyleRequest>,
     ) -> Result<NodeMut<'_>, EditError> {
-        let id = self.styled(style.into(), |n| n.replace_at(index, value).map(|h| h.id()))?;
+        let id = self.styled(&value, style.into(), |n, v| {
+            n.replace_at(index, v).map(|h| h.id())
+        })?;
         Ok(self.at(id))
     }
 }
@@ -265,29 +285,29 @@ impl Document {
     /// layout.
     pub(super) fn styles_need_layout(&self) -> bool {
         self.styles
-            .as_deref()
-            .is_some_and(StyleRequest::needs_layout)
+            .as_ref()
+            .is_some_and(|s| s.request.needs_layout())
     }
 
     /// The style asked for the value of the edit in progress.
-    pub(super) fn root_style(&self) -> Option<super::super::style::NodeStyle> {
-        self.styles.as_deref().and_then(StyleRequest::root)
+    pub(super) fn root_style(&self) -> Option<NodeStyle> {
+        self.styles.as_ref().and_then(|s| s.request.root())
     }
 
     /// Whether node `n`, which means `v`, already is written as the edit in
-    /// progress asks (true when it asks for nothing). O(`n`) at most.
+    /// progress asks (true when it asks for nothing). Each node named is
+    /// looked at once: O(`n` and the request).
     pub(super) fn written_as_requested(&self, n: TreeNode<'_>, v: &Value) -> bool {
-        let Some(request) = self.styles.as_deref() else {
+        let Some(styles) = self.styles.as_ref() else {
             return true;
         };
+        // Where nothing can be written (a schema with no output), the node
+        // stays as it is.
         let Ok(render) = self.render(None, false, false) else {
-            // The rewrite reports what is wrong.
-            return false;
+            return true;
         };
-        request.rules().iter().all(|(path, style)| {
-            let (Some(node), Some(value)) =
-                (node_at(NodeRef::new(self, n), path), value_at(v, path))
-            else {
+        Hints::new(styles, v).nodes().all(|(path, value, style)| {
+            let Some(node) = node_at(NodeRef::new(self, n), path, &styles.resolver) else {
                 return true;
             };
             let in_flow = node.tree_node().ancestors().any(|a| is_flow(a.kind()));
@@ -301,7 +321,7 @@ impl Document {
                         Value::Mapping(m) => m.is_empty(),
                         _ => false,
                     };
-                    let flow = in_flow || *style == super::super::style::NodeStyle::Flow;
+                    let flow = in_flow || style == NodeStyle::Flow;
                     empty || is_flow(node.tree_node().kind()) == flow
                 }
                 _ => true,
@@ -319,7 +339,7 @@ fn is_flow(kind: SyntaxKind) -> bool {
 
 /// The node below `node` at `path`, matching keys as a [`StyleRequest`]
 /// path does.
-fn node_at<'d>(node: NodeRef<'d>, path: &Path) -> Option<NodeRef<'d>> {
+fn node_at<'d>(node: NodeRef<'d>, path: &Path, resolver: &Resolver) -> Option<NodeRef<'d>> {
     use oneyaml_core::PathSegment;
     path.segments()
         .iter()
@@ -328,7 +348,9 @@ fn node_at<'d>(node: NodeRef<'d>, path: &Path) -> Option<NodeRef<'d>> {
                 Some(m) => m.get(Value::from(u64::try_from(*i).ok()?)),
                 None => n.get_index(*i),
             },
-            PathSegment::Key(k) => n.get(k.as_str()).or_else(|| n.get(&typed_key(k)?)),
+            PathSegment::Key(k) => n
+                .get(k.as_str())
+                .or_else(|| n.get(&typed_key(k, resolver)?)),
             _ => None,
         })
 }

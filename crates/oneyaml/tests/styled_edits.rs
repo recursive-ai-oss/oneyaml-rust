@@ -10,7 +10,7 @@
 mod work;
 
 use oneyaml::{
-    Document, EditError, NodeMut, NodeStyle, Path, ScalarStyle, StyleRequest, Value, path,
+    Document, EditError, NodeKind, NodeMut, NodeStyle, Path, ScalarStyle, StyleRequest, Value, path,
 };
 
 const STYLES: [NodeStyle; 7] = [
@@ -377,15 +377,15 @@ fn setting_the_same_value_restyles_only_when_asked_otherwise() {
 fn inserting_at_a_position() {
     let src = "# head\na: 1 # one\n\n# two\nb: 2\n";
     let wants = [
-        "# head\nk: v\na: 1 # one\n\n# two\nb: 2\n",
-        "# head\na: 1 # one\n\nk: v\n\n# two\nb: 2\n",
+        "k: v\n# head\na: 1 # one\n\n# two\nb: 2\n",
+        "# head\na: 1 # one\nk: v\n\n# two\nb: 2\n",
         "# head\na: 1 # one\n\n# two\nb: 2\nk: v\n",
     ];
     for (index, want) in wants.iter().enumerate() {
         let out = edited(src, |r| {
             r.insert_entry_at(index, "k", "v").unwrap();
         });
-        assert_eq!(read(&out), read(want), "{out:?}");
+        assert_eq!(out, *want);
         for comment in ["# head", "# one", "# two"] {
             assert!(out.contains(comment), "{out:?}");
         }
@@ -434,6 +434,31 @@ impl Rng {
 
     fn string(&mut self) -> Value {
         Value::from(STRINGS[self.below(STRINGS.len())])
+    }
+
+    /// `src` with comment lines and same-line comments put in wherever
+    /// they change no value.
+    fn commented(&mut self, src: &str) -> String {
+        let meaning = read(src);
+        let mut lines: Vec<String> = src.split_inclusive('\n').map(str::to_owned).collect();
+        for _ in 0..8 {
+            let mut next = lines.clone();
+            let i = self.below(next.len());
+            if self.below(2) == 0 {
+                let pad = " ".repeat(self.below(3) * 2);
+                next.insert(i, format!("{pad}# c\n"));
+            } else {
+                let end = next[i].trim_end_matches('\n').len();
+                next[i].insert_str(end, " # s");
+            }
+            let text = next.concat();
+            let same =
+                Document::parse(&text).is_ok_and(|d| d.to_value().is_ok_and(|v| v == meaning));
+            if same {
+                lines = next;
+            }
+        }
+        lines.concat()
     }
 
     fn value(&mut self, depth: usize) -> Value {
@@ -856,4 +881,223 @@ fn a_style_is_never_a_reason_to_refuse() {
             }
         }
     }
+}
+
+/// Sets the node at `at` to `value`, styled by `styles` or not at all.
+fn set_at(
+    src: &str,
+    at: &Path,
+    value: &Value,
+    styles: StyleRequest,
+) -> (Result<(), EditError>, String) {
+    let mut doc = parse(src);
+    let done = doc
+        .get_path_mut(at)
+        .unwrap()
+        .set_styled(value, styles)
+        .map(drop);
+    (done, doc.to_string())
+}
+
+#[test]
+fn a_style_the_comments_leave_no_room_for_is_dropped() {
+    let cases = [
+        ("[1, w]", path![1], NodeStyle::Literal),
+        ("[1, w]", path![1], NodeStyle::Folded),
+        ("{j: 1, k: w}", path!["k"], NodeStyle::Literal),
+        ("{j: 1, k: w}", path!["k"], NodeStyle::Folded),
+        ("[{a: 1, b: 2}]", path![0], NodeStyle::Flow),
+    ];
+    for (text, at, style) in cases {
+        let v: Value = oneyaml::from_str(text).unwrap();
+        let styles = StyleRequest::new().at(at, style);
+        let (plain, _) = set_at("- x # c\n", &path![0], &v, StyleRequest::new());
+        plain.unwrap();
+        let (done, out) = set_at("- x # c\n", &path![0], &v, styles);
+        done.unwrap_or_else(|e| panic!("{text} {style:?}: {e}"));
+        assert_eq!(read(&out).get(0), Some(&v), "{out:?}");
+        assert!(out.contains("# c"), "{out:?}");
+    }
+    // The one-line form is tried before the styles are given up.
+    let v: Value = oneyaml::from_str("{j: 1, k: w}").unwrap();
+    let styles = StyleRequest::new()
+        .at(path!["j"], NodeStyle::Plain)
+        .at(path!["k"], NodeStyle::Literal);
+    let (done, out) = set_at("- x # c\n", &path![0], &v, styles);
+    done.unwrap();
+    assert_eq!(out, "- # c\n  j: 1\n  k: \"w\"\n");
+}
+
+#[test]
+fn a_styled_edit_is_refused_only_where_the_plain_edit_is() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let rounds: usize = std::env::var("STYLED_ROUNDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(4000);
+    let mut refused = 0usize;
+    for round in 0..rounds {
+        let mut start = rng.value(3);
+        if !matches!(start, Value::Sequence(_) | Value::Mapping(_)) {
+            start = vec![start, rng.value(2)].into();
+        }
+        let mut doc = parse("0\n");
+        let shape = rng.styles(&start);
+        doc.root_mut().unwrap().set_styled(&start, shape).unwrap();
+        let src = rng.commented(&doc.to_string());
+        let all = paths(&start);
+        let at = all[rng.below(all.len())].clone();
+        let new = rng.value(2);
+        let styles = rng.styles(&new);
+        let (op, index) = (rng.below(3), rng.below(4));
+        let what = format!("round {round}: {src:?} {at:?} {new:?} {styles:?} {op} {index}");
+        let edit = |styles: StyleRequest| {
+            let mut doc = parse(&src);
+            let done = doc.get_path_mut(&at).and_then(|mut node| {
+                let kind = node.get()?.kind();
+                match kind {
+                    NodeKind::Sequence if op == 0 => {
+                        node.insert_at_styled(index, &new, styles).map(drop)
+                    }
+                    NodeKind::Sequence if op == 1 => {
+                        node.replace_at_styled(index, &new, styles).map(drop)
+                    }
+                    NodeKind::Mapping if op == 0 => node
+                        .insert_entry_at_styled(index, "new", &new, styles)
+                        .map(drop),
+                    NodeKind::Mapping if op == 1 => node
+                        .insert_styled(format!("k{index}"), &new, styles)
+                        .map(drop),
+                    _ => node.set_styled(&new, styles).map(drop),
+                }
+            });
+            (done, doc.to_string())
+        };
+        let (plain, plain_out) = edit(StyleRequest::new());
+        let (styled, out) = edit(styles);
+        match (plain, styled) {
+            (Ok(()), Ok(())) => assert_eq!(read(&out), read(&plain_out), "{what}"),
+            (Ok(()), Err(e)) => panic!("{what}: {e}"),
+            (Err(_), Ok(())) => {
+                read(&out);
+            }
+            (Err(_), Err(_)) => {
+                refused += 1;
+                assert_eq!(out, src, "{what}");
+            }
+        }
+    }
+    assert!(refused < rounds / 2, "{refused} of {rounds} refused");
+}
+
+#[test]
+fn the_later_rule_for_a_node_wins() {
+    let src = "a:\n  - x # keep me\n";
+    let styles = StyleRequest::new()
+        .at(path![], NodeStyle::Flow)
+        .at(path![], NodeStyle::Block);
+    let out = edited(src, |r| {
+        r.insert_styled("a", ["x"], styles).unwrap();
+    });
+    assert_eq!(out, src);
+    // Two spellings of one key.
+    let src = "a:\n  80: x # keep me\n";
+    let same: Value = oneyaml::from_str("{80: x}").unwrap();
+    let styles = StyleRequest::new()
+        .at(path![80], NodeStyle::DoubleQuoted)
+        .at(path!["80"], NodeStyle::Plain);
+    let out = edited(src, |r| {
+        r.insert_styled("a", &same, styles).unwrap();
+    });
+    assert_eq!(out, src);
+    // Many rules for one node cost one look at it.
+    let text = "y".repeat(1 << 20);
+    let src = format!("a: '{text}'\n");
+    let styles: StyleRequest = (0..5000)
+        .map(|_| (Path::new(), NodeStyle::SingleQuoted))
+        .collect();
+    let started = std::time::Instant::now();
+    let out = edited(&src, |r| {
+        r.insert_styled("a", &text, styles).unwrap();
+    });
+    assert_eq!(out, src);
+    // (24 s when each rule read the string.)
+    assert!(started.elapsed().as_secs() < 10);
+}
+
+#[test]
+fn path_keys_are_read_as_the_document_reads_them() {
+    let v: Value = oneyaml::from_str("{.inf: a, 80: b, ~: c, true: d, infinity: e}").unwrap();
+    let styled = |key: &str| {
+        edited("k: 0\n", |r| {
+            let styles = StyleRequest::new().at(path![key], NodeStyle::DoubleQuoted);
+            r.insert_styled("k", &v, styles).unwrap();
+        })
+    };
+    for (key, want) in [
+        (".inf", "\"a\""),
+        (".Inf", "\"a\""),
+        ("0x50", "\"b\""),
+        ("null", "\"c\""),
+        ("True", "\"d\""),
+        ("infinity", "\"e\""),
+    ] {
+        let out = styled(key);
+        assert_eq!(out.matches('"').count(), 2, "{key}: {out:?}");
+        assert!(out.contains(want), "{key}: {out:?}");
+    }
+    for key in ["inf", "nan", "+80.5", "yes"] {
+        assert!(!styled(key).contains('"'), "{key}");
+    }
+    // The same reading finds the node already written.
+    let src = "k:\n  .inf: \"a\" # keep\n";
+    let same: Value = oneyaml::from_str("{.inf: a}").unwrap();
+    let out = edited(src, |r| {
+        let styles = StyleRequest::new().at(path![".INF"], NodeStyle::DoubleQuoted);
+        r.insert_styled("k", &same, styles).unwrap();
+    });
+    assert_eq!(out, src);
+}
+
+/// A value whose serialization panics.
+struct Panics;
+
+impl serde::Serialize for Panics {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        panic!("no value")
+    }
+}
+
+#[test]
+fn a_panicking_serialize_leaves_no_style_behind() {
+    let mut doc = parse("a: 1\n");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut root = doc.root_mut().unwrap();
+        root.insert_styled("b", Panics, NodeStyle::DoubleQuoted)
+            .map(drop)
+    }));
+    assert!(caught.is_err());
+    doc.root_mut().unwrap().insert("c", "d").unwrap();
+    assert_eq!(doc.to_string(), "a: 1\nc: d\n");
+}
+
+#[test]
+fn an_unchanged_value_is_accepted_where_nothing_can_be_written() {
+    let settings = oneyaml::Settings::new().schema(oneyaml::Schema::Failsafe);
+    let src = "a: x # c\n";
+    let mut doc = Document::parse_with(src, &settings).unwrap();
+    for style in STYLES {
+        doc.get_mut("a")
+            .unwrap()
+            .set_styled("x", style)
+            .unwrap_or_else(|e| panic!("{style:?}: {e}"));
+    }
+    assert_eq!(doc.to_string(), src);
+    assert!(
+        doc.get_mut("a")
+            .unwrap()
+            .set_styled("y", NodeStyle::Plain)
+            .is_err()
+    );
+    assert_eq!(doc.to_string(), src);
 }

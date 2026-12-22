@@ -2396,7 +2396,7 @@ pub struct Document {
     ckeys: ckeys::Cache,
     /// The styles asked for by the edit in progress; `None` outside a
     /// styled edit.
-    styles: Option<Arc<style::StyleRequest>>,
+    styles: Option<style::Styles>,
 }
 
 impl core::fmt::Debug for Document {

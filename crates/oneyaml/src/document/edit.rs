@@ -2706,9 +2706,8 @@ impl Document {
     ) -> Result<TreeId, EditError> {
         match self.op_replace_with(target, v, forced, false, keep) {
             Err(e)
-                if retry_flat(&e)
-                    && forced.is_none()
-                    && (multiline(v) || self.styles.is_some()) =>
+                if forced.is_none()
+                    && (self.styles.is_some() || (retry_flat(&e) && multiline(v))) =>
             {
                 self.op_replace_with(target, v, forced, true, keep)
             }
@@ -3566,7 +3565,7 @@ impl Document {
                 }
                 last = self.op_insert_with(coll_id, key, at, payload, flat, level);
                 match &last {
-                    Err(e) if retry_flat(e) || retry_lead(e) => {}
+                    Err(e) if retry_flat(e) || retry_lead(e) || self.styles.is_some() => {}
                     _ => return last,
                 }
             }

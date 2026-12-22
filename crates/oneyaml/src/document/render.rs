@@ -21,13 +21,11 @@
 //! own break, and re-indenting treats CR, LF and CRLF alike (YAML 1.2.2
 //! section 5.4 `b-break`), keeping each break as written.
 
-use std::sync::Arc;
-
 use oneyaml_core::{Emit, Limits, QuoteStyle, Settings, code};
 use oneyaml_syntax::event::Chomping;
 
-use super::style::Hints;
-use super::{EditError, NodeStyle, ScalarStyle, StyleRequest};
+use super::style::{Hints, Styles};
+use super::{EditError, NodeStyle, ScalarStyle};
 use crate::emit::scalar::{self, BlockIndent, Quote, Rules, Style};
 use crate::emit::{Start, emit_document_styled, output_rules};
 use crate::value::{Mapping, MappingIter, Value};
@@ -43,7 +41,7 @@ pub(super) struct Render {
     /// Multi-line strings as one-line flow text (the fallback).
     one_line: bool,
     /// The styles the caller asked for.
-    styles: Option<Arc<StyleRequest>>,
+    styles: Option<Styles>,
 }
 
 /// How the block scalar being replaced is written: what a new block scalar
@@ -124,20 +122,20 @@ impl Render {
     }
 
     /// The renderer for a styled edit.
-    pub(super) fn with_styles(mut self, styles: Option<Arc<StyleRequest>>) -> Self {
+    pub(super) fn with_styles(mut self, styles: Option<Styles>) -> Self {
         self.styles = styles;
         self
     }
 
     /// The styles asked for the nodes of `value`, which is about to be
     /// written.
-    fn hints<'v>(&self, value: &'v Value) -> Option<Hints<'v>> {
-        self.styles.as_deref().map(|s| Hints::new(s, value))
+    fn hints<'r, 'v>(&'r self, value: &'v Value) -> Option<Hints<'r, 'v>> {
+        self.styles.as_ref().map(|s| Hints::new(s, value))
     }
 
     /// The text of the block-context node `v` where its requested style
     /// differs from what the emitter writes by itself.
-    fn styled_text(&self, hints: &Hints<'_>, v: &Value, block: BlockIndent) -> Option<String> {
+    fn styled_text(&self, hints: &Hints<'_, '_>, v: &Value, block: BlockIndent) -> Option<String> {
         let style = hints.get(v)?;
         match (v, style.scalar()) {
             (Value::String(s), Some(want)) => {
@@ -430,7 +428,7 @@ impl Render {
     }
 
     /// [`Render::flow`] under already resolved styles.
-    fn flow_with(&self, v: &Value, hints: Option<&Hints<'_>>) -> Result<String, EditError> {
+    fn flow_with(&self, v: &Value, hints: Option<&Hints<'_, '_>>) -> Result<String, EditError> {
         v.check_depth(&self.limits)
             .map_err(|e| EditError::rejected(&e.into_error()))?;
         let mut out = String::new();
@@ -487,7 +485,7 @@ impl Render {
         &self,
         out: &mut String,
         v: &'a Value,
-        hints: Option<&Hints<'_>>,
+        hints: Option<&Hints<'_, '_>>,
         stack: &mut Vec<Task<'a>>,
     ) -> Result<(), EditError> {
         let (tag, content) = match v {
