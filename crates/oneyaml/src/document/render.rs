@@ -181,7 +181,10 @@ impl<'m> Render<'m> {
     /// the caller indents it.
     fn shift(&self, text: &str, by: usize, first: usize) -> Result<String, EditError> {
         self.charge(text, by, first)?;
-        self.check_size(shifted_len(text, by))?;
+        // Its length is worked out only where it could be too long.
+        if text.len().saturating_mul(by.saturating_add(1)) > self.rules.max_output() {
+            self.check_size(shifted_len(text, by))?;
+        }
         Ok(shift(text, by))
     }
 
@@ -290,7 +293,9 @@ impl<'m> Render<'m> {
         if self.flat(v) {
             return self.flow(v);
         }
-        self.emit_root(v, v)
+        let text = self.emit_root(v, v)?;
+        self.charge(&text, 0, 0)?;
+        Ok(text)
     }
 
     /// The emitter's text for `v` as a root document, without the final
@@ -325,7 +330,11 @@ impl<'m> Render<'m> {
             return Err(e);
         }
         self.check_size(out.len())?;
-        self.charge(&out, 0, 0)?;
+        // Cut short past the indentation allowed: refused before it is
+        // copied. (The callers count what they move it to.)
+        if out.len() > self.allowance.room {
+            self.charge(&out, 0, 0)?;
+        }
         // Fuzz finding E7: popping that break wrote
         // `"x\n\n"` as `|+⏎  x⏎`, which reads `"x\n"`. The emitter writes
         // an empty last line only for a keep scalar's trailing breaks.

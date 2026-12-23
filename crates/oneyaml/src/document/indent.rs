@@ -60,10 +60,11 @@ impl Meter {
 /// The spaces at the start of the non-empty lines of `text` after its first,
 /// each line's `n` spaces becoming `moved(n)`.
 pub(super) fn indentation(text: &str, moved: impl Fn(usize) -> usize) -> usize {
-    text.split(['\n', '\r'])
+    text.as_bytes()
+        .split(|&b| b == b'\n' || b == b'\r')
         .skip(1)
         .filter(|l| !l.is_empty())
-        .map(|l| moved(l.len().saturating_sub(l.trim_start_matches(' ').len())))
+        .map(|l| moved(l.iter().take_while(|&&b| b == b' ').count()))
         .fold(0, usize::saturating_add)
 }
 
