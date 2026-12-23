@@ -1,5 +1,6 @@
 //! `Limits::max_document_size` is a limit on the edited text, to the byte:
-//! giving up early on a text that is too long refuses nothing that fits.
+//! giving up early on a text that is too long refuses nothing that fits, and
+//! a text that fits is written the same under every larger limit.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -60,8 +61,18 @@ fn a_text_that_just_fits_is_accepted() {
                 let fits = want.len() + nl.len();
                 assert_eq!(edited(&src, fits, edit, v), Ok(want.clone()), "{name}");
                 if want.len() > src.len() {
-                    let e = edited(&src, want.len() - 1, edit, v).unwrap_err();
-                    assert!(e.contains("Y2002"), "{name}: {e}");
+                    match edited(&src, want.len() - 1, edit, v) {
+                        // A style that does not fit gives way to one that
+                        // does.
+                        Ok(other) if name == "set_styled" => {
+                            assert!(other.len() < want.len(), "{name}");
+                            assert_eq!(read(&other), read(&want), "{name}");
+                        }
+                        got => {
+                            let e = got.unwrap_err();
+                            assert!(e.contains("Y2002"), "{name}: {e}");
+                        }
+                    }
                 }
             }
         }
@@ -88,11 +99,21 @@ fn a_move_that_just_fits_is_accepted() {
     assert!(run(want.len() - 1).unwrap_err().contains("Y2002"));
 }
 
+fn read(text: &str) -> Value {
+    oneyaml::from_str(text).unwrap()
+}
+
 /// Every limit from the document's size up: once one accepts the edit, each
 /// larger one accepts it too, with the same bytes. (An edit of several steps
-/// may need more room than its result.) Returns the text written without a
-/// limit.
-fn sweep(name: &str, src: &str, edit: &dyn Fn(&mut Document) -> Result<(), String>) -> String {
+/// may need more room than its result.) A styled edit has `other` checks: under
+/// a limit its text does not fit, it may be written another way, which they
+/// check. Returns the text written without a limit.
+fn sweep(
+    name: &str,
+    src: &str,
+    edit: &dyn Fn(&mut Document) -> Result<(), String>,
+    other: Option<&dyn Fn(&str)>,
+) -> String {
     let run = |limit: usize| {
         let settings = Settings::new().limits(Limits::new().max_document_size(limit));
         let mut doc = Document::parse_with(src, &settings).unwrap();
@@ -113,7 +134,13 @@ fn sweep(name: &str, src: &str, edit: &dyn Fn(&mut Document) -> Result<(), Strin
     for limit in limits {
         match run(limit) {
             Ok(text) => {
-                assert!(text == want, "{name} at {limit}: {} bytes", text.len());
+                match other {
+                    Some(check) if text != want && limit <= want.len() + 1 => {
+                        assert!(text.len() <= limit, "{name} at {limit}");
+                        check(&text);
+                    }
+                    _ => assert!(text == want, "{name} at {limit}: {} bytes", text.len()),
+                }
                 accepted = true;
             }
             Err(e) => {
@@ -152,20 +179,21 @@ fn a_styled_edit_is_written_as_asked_or_refused() {
                 ("- &x old\n- *x\n", path![0], path![1]),
                 ("k: &x old\nl: *x\n", path!["k"], path!["l"]),
             ] {
-                let want = sweep(&format!("{style:?}"), src, &|d| {
+                // The anchor still names the whole value.
+                let check = |text: &str| {
+                    let doc = Document::parse(text).unwrap();
+                    for p in [&at, &alias] {
+                        let got = doc.get_path(p).unwrap().deserialize::<Value>();
+                        assert!(got.is_ok_and(|v| &v == value), "{style:?}: {text:.200}");
+                    }
+                };
+                let edit = |d: &mut Document| {
                     text(
                         d.get_path_mut(&at)
                             .and_then(|mut n| n.set_styled(value, style).map(|_| ())),
                     )
-                });
-                let doc = Document::parse(&want).unwrap();
-                // The anchor still names the whole value.
-                let read: Value = oneyaml::from_str(&want).unwrap();
-                for p in [&at, &alias] {
-                    let node = doc.get_path(p).unwrap();
-                    let got = node.deserialize::<Value>();
-                    assert!(got.is_ok_and(|v| &v == value), "{style:?}: {read:?}");
-                }
+                };
+                check(&sweep(&format!("{style:?}"), src, &edit, Some(&check)));
             }
         }
     }
@@ -177,7 +205,16 @@ fn plain_edits_accept_the_same_bytes_under_every_larger_limit() {
         oneyaml::from_str(&format!("[[[{{k: \"{}\"}}]]]", "x\\n".repeat(500))).unwrap();
     let src = "a: 1\nb:\n- 2\n";
     for (name, edit) in EDITS {
-        sweep(name, src, &|d| text(edit(d, &value)));
+        let edit = |d: &mut Document| text(edit(d, &value));
+        let free = Document::parse(src).map(|mut d| edit(&mut d).map(|()| d.to_string()));
+        let want = read(&free.unwrap().unwrap());
+        let holds = |text: &str| assert_eq!(read(text), want, "{name}");
+        let other: Option<&dyn Fn(&str)> = if name == "set_styled" {
+            Some(&holds)
+        } else {
+            None
+        };
+        sweep(name, src, &edit, other);
     }
 }
 
@@ -187,9 +224,12 @@ fn an_insertion_that_rewrites_comment_lines_is_monotonic() {
     // are written at its column.
     let src = format!("{}a: 1\n", "                    # c\n".repeat(300));
     let value: Value = oneyaml::from_str(&format!("{{k: {}}}", "y".repeat(3000))).unwrap();
-    let want = sweep("insert before comments", &src, &|d| {
-        text(d.root_mut().unwrap().insert_entry_at(0, "n", &value))
-    });
+    let want = sweep(
+        "insert before comments",
+        &src,
+        &|d| text(d.root_mut().unwrap().insert_entry_at(0, "n", &value)),
+        None,
+    );
     assert!(want.contains("\n# c\n"), "the comments moved to column 0");
 }
 
