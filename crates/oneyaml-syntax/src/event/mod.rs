@@ -228,6 +228,7 @@
 //! event at a time) or collected by [`crate::parser::parse`].
 
 mod contract;
+mod expansion;
 mod node;
 mod sourced;
 
@@ -240,6 +241,7 @@ use oneyaml_core::{Diagnostic, Span};
 use oneyaml_core::Severity;
 
 pub use contract::{ContractError, Violation, check_contract, check_tiling};
+pub use expansion::ExpansionBudget;
 pub use node::NodeInfo;
 pub use sourced::{EventList, IntoSourced, Sourced, SourcedIter};
 
@@ -697,7 +699,7 @@ impl<'a> Anchor<'a> {
 
 /// How a tag was written (§6.9.1).
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TagForm {
     /// `!<uri>`.
     Verbatim,
@@ -782,7 +784,7 @@ pub struct TagSource<'a> {
 /// address may be reused and a stale key could equal a new one. The
 /// borrow `'a` keeps the handle and suffix alive, not the directive's
 /// text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TagKey<'a> {
     form: TagForm,
     handle: &'a str,

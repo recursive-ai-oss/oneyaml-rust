@@ -21,6 +21,13 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 of accepted edits are the same. One thing to know: an edit or patch that would
 indent what it writes by more than the alias byte budget is now refused.
 
+### Added
+
+- `oneyaml_syntax::event::ExpansionBudget`: counts written-out tags, and the
+  alias copies a consumer reports, against `Limits::alias_byte_budget` while
+  reading events, for each document. Opt-in: nothing changes for consumers
+  that do not use it.
+
 ### Changed
 
 - The spaces that indent what an edit or patch writes now count against
