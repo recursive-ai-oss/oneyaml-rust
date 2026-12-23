@@ -519,7 +519,7 @@ impl<'a> Emitter<'_, '_> {
                         "a tagged value inside a tagged value: a YAML node has one tag".to_owned(),
                     ));
                 }
-                Value::String(_) | Value::Sequence(_) | Value::Mapping(_) => {}
+                other if self.rules.tag_takes(tag, other) => {}
                 _ => {
                     return Err(unrepresentable(format!(
                         "a `{tag}`-tagged non-string scalar: a custom-tagged scalar always reads back as a string"
@@ -645,7 +645,7 @@ impl<'a> Emitter<'_, '_> {
             Value::Mapping(m) if m.is_empty() && self.rules.serde_yaml_layout() => Some("{}"),
             Value::Sequence(_) | Value::Mapping(_) => return Ok(false),
             // A tagged non-string scalar is an error, reported as a node.
-            _ if tag.is_some() => return Ok(false),
+            _ if tag.is_some_and(|t| !self.rules.tag_takes(t, content)) => return Ok(false),
             _ => None,
         };
         let start = self.out.len();

@@ -34,7 +34,9 @@
 //! the content of every tagged string a typed enum reads, to a bool or a
 //! number only: never to null (`!Opt 'null'` and `!Opt null` are the same
 //! `Value`, and `Opt(Some("null"))` must not read back as `Opt(None)`), and
-//! string targets still read the text.
+//! string targets still read the text. With
+//! `Settings::resolve_tagged_value_content` a `Value` holds the resolved
+//! content itself, and a tagged string is read as text.
 //!
 //! Everything else agrees with `from_str` (tests/value_de.rs, and the
 //! corpus differential in the bench crate).
@@ -132,7 +134,13 @@ pub fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
 /// reads `!Square 2.0`. Otherwise the value was resolved when it was
 /// built, and schema settings have nothing left to decide.
 ///
-/// Two documented differences from `from_str_with`, both because a `Value`
+/// With [`Settings::resolve_tagged_value_content`] (on in
+/// [`Compat::serde_yaml()`](crate::Compat::serde_yaml)) a `Value` already
+/// holds `Number(2.0)` for `!Square 2.0`, and a tagged string is text: it
+/// is not resolved, as `from_str_with` refuses `!Square '2.0'` as a
+/// `Square(f64)`. A tagged number never goes into a string target.
+///
+/// Without it, two documented differences from `from_str_with`, both because a `Value`
 /// keeps a scalar's meaning, not how it was written: `Null`, `Bool`, and
 /// `Number` never go into a string target (see [`from_value`]); and under
 /// `resolve_tagged_variant_content`, **quoted** tagged content resolves
@@ -534,7 +542,12 @@ impl<'a, 'm, 'de, M: Text<'a, 'de>> ValueDe<'a, 'm, 'de, M> {
                 // `resolve_tagged_variant_content`. A `Value` keeps
                 // no style: its string content is taken as written plain.
                 // Resolved only by a newtype variant.
+                // Under `resolve_tagged_value_content` a tagged string was
+                // quoted (or is the caller's own): it is text.
                 let resolve = matches!(hint, Hint::Enum(_))
+                    && !self
+                        .resolver
+                        .resolves_value_content(t.tag.parts(), Style::Plain)
                     && self
                         .resolver
                         .resolves_variant_content(t.tag.parts(), Style::Plain);

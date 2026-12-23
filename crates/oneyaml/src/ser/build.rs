@@ -19,9 +19,9 @@
 //!   when the content reads back through a tag: a string, a sequence, or a
 //!   mapping;
 //! * otherwise (a newtype variant around a number, bool, null, or another
-//!   variant) → a one-entry mapping `Name: content`: a custom-tagged scalar
-//!   always reads back as a string, so `!Name 1` would not read back
-//!   as the number. The deserializer reads both forms. (The streaming
+//!   variant) → a one-entry mapping `Name: content`: by default a
+//!   custom-tagged scalar reads back as a string, so `!Name 1` would not
+//!   read back as the number. The deserializer reads both forms. (The streaming
 //!   serializer writes `!Name 1` under `Layout::SerdeYaml` read back with
 //!   `Settings::resolve_tagged_variant_content`; a `Value` keeps
 //!   the map form.)

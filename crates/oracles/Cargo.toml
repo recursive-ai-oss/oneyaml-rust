@@ -30,6 +30,9 @@ serde_json = "1.0.149"
 [dev-dependencies]
 # Our serializer, checked against the readers and writers above.
 oneyaml = { path = "../oneyaml" }
+# `serde_yaml` itself, for the kinds it gives tagged scalars in a `Value`
+# (`tests/serde_yaml_tagged_values.rs`).
+serde_yaml = "=0.9.34"
 # The allocation gate for the serializer (`tests/ser_allocations.rs`). Its
 # counting `#[global_allocator]` is an `unsafe impl`, so it lives here, the
 # only crate allowed unsafe-containing dependencies.

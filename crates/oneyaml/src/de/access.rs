@@ -313,7 +313,7 @@ impl<'de, P: Pull<'de>> MapAccess<'_, 'de, P> {
                     Sc::classify(&self.core.resolver, tag, plain, value, span)?
                         .typed(self.core.typed_depth, self.core.max_typed_depth),
                 );
-                let repr = scalar_key(&sc);
+                let repr = scalar_key(&sc)?;
                 self.pending = Some((repr, span, replayed));
                 self.key = Some(KeyName::Text(sc.value.clone()));
                 self.refuse_duplicate()?;
@@ -370,11 +370,11 @@ impl<'de, P: Pull<'de>> MapAccess<'_, 'de, P> {
 }
 
 /// A scalar key's identity for the duplicate check (the builder's rules).
-pub(crate) fn scalar_key<'de>(sc: &Sc<'de>) -> KeyRepr<'de> {
-    match sc.kind {
+pub(crate) fn scalar_key<'de>(sc: &Sc<'de>) -> Result<KeyRepr<'de>, Error> {
+    Ok(match sc.kind {
         super::scalar::Kind::Str => KeyRepr::Str(sc.value.clone()),
-        _ => KeyRepr::of_value(sc.to_value()),
-    }
+        _ => KeyRepr::of_value(sc.to_value()?),
+    })
 }
 
 /// What a `{Variant: content}` read left for the rest of the mapping
@@ -428,7 +428,7 @@ impl<'c, 'de, P: Pull<'de>> de::EnumAccess<'de> for MapEnum<'c, 'de, P> {
                     .core
                     .with_memo(sc.typed(self.core.typed_depth, self.core.max_typed_depth));
                 let name: Cow<'de, str> = sc.value.clone();
-                self.state.key = Some((scalar_key(&sc), span));
+                self.state.key = Some((scalar_key(&sc)?, span));
                 self.state.content_due = Some(name.clone().into_owned());
                 let variant = match seed.deserialize(ScalarDe(sc)) {
                     Ok(v) => v,

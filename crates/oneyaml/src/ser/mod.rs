@@ -78,8 +78,7 @@ pub fn to_value<T: Serialize>(value: T) -> Result<Value, Error> {
 /// [`Settings::resolve_tagged_variant_content`] and `Layout::SerdeYaml`,
 /// [`to_string_with`] writes a newtype variant around a null, bool, or
 /// number as `!Name v` while this `Value` (and so its emitted text) is the
-/// map `Name: v`, because a `Value`'s tagged scalars are strings and only
-/// the map form reads back as the variant.
+/// map `Name: v`, which reads back as the variant under every setting.
 ///
 /// ```
 /// use oneyaml::{Limits, Settings};

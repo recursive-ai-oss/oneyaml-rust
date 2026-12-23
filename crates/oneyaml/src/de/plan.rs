@@ -498,12 +498,27 @@ struct RawScalar<'de> {
     value: Cow<'de, str>,
 }
 
-/// A resolved scalar's identity as a key.
-fn scalar_key<'de>(r: Resolved<'_>, value: &Cow<'de, str>, tag: &EvTag<'_>) -> KeyRepr<'de> {
-    match r {
+/// A resolved scalar's identity as a key (the arguments are
+/// `scalar_value`'s).
+fn scalar_key<'de>(
+    resolver: &Resolver,
+    r: Resolved<'_>,
+    value: &Cow<'de, str>,
+    tag: &EvTag<'_>,
+    plain: bool,
+    span: Span,
+) -> Result<KeyRepr<'de>, Error> {
+    Ok(match r {
         Resolved::Str => KeyRepr::Str(value.clone()),
-        other => KeyRepr::of_value(scalar_value(other, value.clone(), tag)),
-    }
+        other => KeyRepr::of_value(scalar_value(
+            resolver,
+            other,
+            value.clone(),
+            tag,
+            plain,
+            span,
+        )?),
+    })
 }
 
 struct Walker<'de, 'w> {
@@ -609,7 +624,7 @@ impl<'de> Walker<'de, '_> {
         }
         let r = resolve(&self.resolver, tag, *plain, value, ev.span)?;
         if let Some(name) = anchor {
-            let key = scalar_key(r.clone(), value, tag);
+            let key = scalar_key(&self.resolver, r.clone(), value, tag, *plain, ev.span)?;
             self.anchor(
                 name,
                 Shape::Scalar,
@@ -622,11 +637,19 @@ impl<'de> Walker<'de, '_> {
         let (key, val) = match (key_pos, r) {
             (true, Resolved::Str) => (Some(KeyRepr::Str(value.clone())), None),
             (true, other) => (
-                Some(KeyRepr::of_value(scalar_value(other, value.clone(), tag))),
+                Some(scalar_key(
+                    &self.resolver,
+                    other,
+                    value,
+                    tag,
+                    *plain,
+                    ev.span,
+                )?),
                 None,
             ),
             (false, other) if self.in_key() => {
-                (None, Some(scalar_value(other, value.clone(), tag)))
+                let v = scalar_value(&self.resolver, other, value.clone(), tag, *plain, ev.span)?;
+                (None, Some(v))
             }
             (false, _) => (None, None),
         };
@@ -842,7 +865,7 @@ impl<'de> Walker<'de, '_> {
             // expander replays it).
             (None, Some(raw)) => {
                 let r = resolve(&self.resolver, &raw.tag, raw.plain, &raw.value, span)?;
-                scalar_key(r, &raw.value, &raw.tag)
+                scalar_key(&self.resolver, r, &raw.value, &raw.tag, raw.plain, span)?
             }
             (None, None) => return Err(Error::internal("anchored scalar", Some(span))),
         };
@@ -1545,7 +1568,9 @@ impl<'de> MergeSources<'de> {
                     } else {
                         let r = resolve(&resolver, tag, *plain, value, ev.span)
                             .map_err(|e| e.in_key("<<"))?;
-                        key = Some((scalar_key(r, value, tag), at));
+                        let k = scalar_key(&resolver, r, value, tag, *plain, ev.span)
+                            .map_err(|e| e.in_key("<<"))?;
+                        key = Some((k, at));
                         Scan::Go
                     }
                 }

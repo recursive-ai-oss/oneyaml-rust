@@ -70,6 +70,8 @@ pub enum DuplicateKeys {
 /// * **`resolve_tagged_variant_content`** — *serde deserializer* (typed
 ///   enum reads of `!Name value`, also through `from_value_with` and
 ///   `NodeRef::deserialize`) and *serializer* ([`Layout::SerdeYaml`]).
+/// * **`resolve_tagged_value_content`** — *`Value`, `Document` and serde
+///   reads*, and *serializer* and edits (which write such values).
 /// * **`limits`** ([`Limits`]) — `max_depth`, `max_scalar_len`,
 ///   `max_document_size`, and `max_documents` are enforced by the *parser*
 ///   now; `alias_budget` and `alias_byte_budget` by `Value`/serde reads.
@@ -129,6 +131,7 @@ pub struct Settings {
     honor_version_directive: bool,
     lenient_inline_colons: bool,
     resolve_tagged_variant_content: bool,
+    resolve_tagged_value_content: bool,
     limits: Limits,
     emit: Emit,
 }
@@ -150,6 +153,7 @@ impl Settings {
             honor_version_directive: false,
             lenient_inline_colons: false,
             resolve_tagged_variant_content: false,
+            resolve_tagged_value_content: false,
             limits: Limits::new(),
             emit: Emit::new(),
         }
@@ -261,19 +265,56 @@ impl Settings {
     /// Only typed enum reads change: `Value` keeps
     /// `Tagged("!Square", String("2.0"))`, untyped reads (`deserialize_any`)
     /// are unchanged, and quoted content stays a string (`!Square '2.0'` is
-    /// text; `from_value_with` cannot tell, as a `Value` keeps no style, and
-    /// there resolves to a bool or a number only, never to null).
+    /// text; `from_value_with` cannot tell, as such a `Value` keeps no style,
+    /// and there resolves to a bool or a number only, never to null).
+    /// [`Settings::resolve_tagged_value_content`] is the setting that
+    /// changes what a `Value` and untyped reads hold.
     /// Global and `%TAG`-expanded tags are not local and never resolve.
     ///
     /// Under this setting (with [`Layout::SerdeYaml`]) the streaming
     /// serializer (`to_string_with` and friends) writes such a variant as
     /// `!Name v`, while `to_value_with` followed by emitting the `Value`
-    /// writes `Name: v`: a `Value` has no enums, and its tagged scalars are
-    /// strings, so the meaning-level map form is the only `Value` that reads
-    /// back as the variant.
+    /// writes `Name: v`: a `Value` has no enums, and the map form reads back
+    /// as the variant under every setting.
     #[must_use]
     pub const fn resolve_tagged_variant_content(mut self, on: bool) -> Self {
         self.resolve_tagged_variant_content = on;
+        self
+    }
+
+    /// A locally tagged (`!Name`) plain scalar holds its content resolved
+    /// under the Core schema (with the document's YAML 1.1 settings), as
+    /// `serde_yaml` reads it: `!Square 2.0` is a
+    /// [`Value`](https://docs.rs/oneyaml/latest/oneyaml/enum.Value.html)
+    /// tagged `!Square` around the number 2.0, `!Flag true` around a bool,
+    /// and `!Maybe ~` or an empty `!Maybe` around null. Off by default: the
+    /// content is the string as written, because YAML 1.2.2 §6.9.2 leaves
+    /// the meaning of a local tag to the application. On in
+    /// [`Compat::serde_yaml()`].
+    ///
+    /// * Quoted and block scalars stay strings, and so does the content
+    ///   under a global or `%TAG`-expanded tag.
+    /// * Every read of the text sees the resolved content, and a string
+    ///   target still gets the text; a `Value` keeps no text, so reading
+    ///   a `String` from a tagged number held in a `Value` is a type error.
+    /// * Writing: such a number, bool, or null is written `!Name 2.0`, and
+    ///   a string that would read as one is quoted. Without the setting,
+    ///   writing a tagged number, bool, or null from a `Value` is an error,
+    ///   since it would read back as a string.
+    /// * `from_value_with` takes a tagged string as text (it was quoted),
+    ///   even under [`Settings::resolve_tagged_variant_content`].
+    ///
+    /// ```
+    /// use oneyaml_core::Compat;
+    ///
+    /// assert!(Compat::serde_yaml().get_resolve_tagged_value_content());
+    /// // The preset, with tagged scalars kept as their text:
+    /// let text = Compat::serde_yaml().resolve_tagged_value_content(false);
+    /// assert!(!text.get_resolve_tagged_value_content());
+    /// ```
+    #[must_use]
+    pub const fn resolve_tagged_value_content(mut self, on: bool) -> Self {
+        self.resolve_tagged_value_content = on;
         self
     }
 
@@ -372,6 +413,12 @@ impl Settings {
         self.resolve_tagged_variant_content
     }
 
+    /// Whether [`Settings::resolve_tagged_value_content`] is on.
+    #[must_use]
+    pub const fn get_resolve_tagged_value_content(&self) -> bool {
+        self.resolve_tagged_value_content
+    }
+
     /// The resource limits.
     #[must_use]
     pub const fn get_limits(&self) -> &Limits {
@@ -407,7 +454,10 @@ impl Compat {
     /// (non-indented sequences, [`Layout::SerdeYaml`]), and typed enums
     /// read and write newtype variants around numbers, bools, and nulls as
     /// tagged scalars (`!Square 2.0`,
-    /// [`Settings::resolve_tagged_variant_content`]).
+    /// [`Settings::resolve_tagged_variant_content`]). A tagged scalar in a
+    /// `Value` holds the kind `serde_yaml` gives it (`!Square 2.0` holds a
+    /// number, `!Square '2.0'` a string,
+    /// [`Settings::resolve_tagged_value_content`]).
     ///
     /// The remaining reading differences from `serde_yaml` are listed, with
     /// their reasons, in `docs/migrating-from-serde-yaml.md`.
@@ -436,6 +486,8 @@ impl Compat {
             // `!Square 2.0` reads into
             // `Square(2.0)` in typed enums, and is written that way.
             .resolve_tagged_variant_content(true)
+            // The same scalar in a `Value` holds the number too.
+            .resolve_tagged_value_content(true)
             .emit(
                 Emit::new()
                     .indent_sequences(false)
@@ -507,6 +559,7 @@ mod tests {
         assert!(!s.get_honor_version_directive());
         assert!(!s.get_lenient_inline_colons());
         assert!(!s.get_resolve_tagged_variant_content());
+        assert!(!s.get_resolve_tagged_value_content());
         assert_eq!(s.get_limits(), &Limits::default());
         assert_eq!(s.get_emit(), &Emit::default());
     }
@@ -525,6 +578,7 @@ mod tests {
             .honor_version_directive(true)
             .lenient_inline_colons(true)
             .resolve_tagged_variant_content(true)
+            .resolve_tagged_value_content(true)
             .limits(Limits::untrusted())
             .max_depth(5)
             .emit(Emit::new().quote_style(QuoteStyle::Double))
@@ -533,6 +587,7 @@ mod tests {
         assert!(S.get_sexagesimal() && S.get_digit_separators() && S.get_yaml11_int_forms());
         assert!(S.get_honor_version_directive() && S.get_lenient_inline_colons());
         assert!(S.get_resolve_tagged_variant_content());
+        assert!(S.get_resolve_tagged_value_content());
         assert_eq!(S.get_schema(), Schema::Failsafe);
         assert_eq!(S.get_duplicate_keys(), DuplicateKeys::LastWins);
         assert_eq!(S.get_limits(), &Limits::untrusted().max_depth(5));
@@ -558,7 +613,11 @@ mod tests {
         let y = Compat::yaml_1_1();
         assert!(y.get_merge_keys() && y.get_yaml11_booleans() && y.get_legacy_octal());
         assert!(y.get_sexagesimal() && y.get_digit_separators() && y.get_yaml11_int_forms());
-        assert!(!y.get_lenient_inline_colons() && !y.get_resolve_tagged_variant_content());
+        assert!(
+            !y.get_lenient_inline_colons()
+                && !y.get_resolve_tagged_variant_content()
+                && !y.get_resolve_tagged_value_content()
+        );
         assert_eq!(y.get_schema(), Schema::Core);
 
         // Presets never change limits.

@@ -500,7 +500,7 @@ impl Render {
             }
             out.push(' ');
             match content {
-                Value::String(_) | Value::Sequence(_) | Value::Mapping(_) => {}
+                other if self.rules.tag_takes(tag, other) => {}
                 Value::Tagged(_) => {
                     return Err(unrepresentable(
                         "a tagged value inside a tagged value: a YAML node has one tag",

@@ -291,6 +291,12 @@ enum Active {
     Unsupported,
 }
 
+/// A local tag (`!Name`), the only kind whose content the two
+/// `resolve_tagged_*` settings read.
+pub(crate) fn is_local(tag: TagStr<'_>) -> bool {
+    tag.len() > 1 && tag.starts_with("!")
+}
+
 /// The resolver for one document: the active schema plus the settings that
 /// shape node meaning. Build it once per document and share it between
 /// consumers.
@@ -302,6 +308,9 @@ pub(crate) struct Resolver {
     /// this document's 1.1 extensions) that reads a locally tagged plain
     /// scalar's content in a typed enum; `None` when off.
     variant_content: Option<Core>,
+    /// `Settings::resolve_tagged_value_content`: the Core schema that reads
+    /// a locally tagged plain scalar's content everywhere; `None` when off.
+    value_content: Option<Core>,
 }
 
 impl Resolver {
@@ -343,6 +352,9 @@ impl Resolver {
             merge_keys: switch || settings.get_merge_keys(),
             variant_content: settings
                 .get_resolve_tagged_variant_content()
+                .then_some(Core { ext }),
+            value_content: settings
+                .get_resolve_tagged_value_content()
                 .then_some(Core { ext }),
         }
     }
@@ -429,8 +441,9 @@ impl Resolver {
     /// `%TAG`-expanded tag names no variant of the application's;
     /// YAML 1.2.2 §6.9.2 leaves local tags to the application).
     ///
-    /// An opt-in, named departure; the node's own meaning (its
-    /// `Value`, untyped reads) stays the tagged string.
+    /// An opt-in, named departure; this setting leaves the node's own
+    /// meaning (its `Value`, untyped reads) the tagged string
+    /// ([`Resolver::value_content`] is what changes that).
     ///
     /// # Errors
     ///
@@ -454,10 +467,32 @@ impl Resolver {
     /// plain, the tag is local). No text is read: readers keep this bit and
     /// resolve only when a typed enum reads the content.
     pub(crate) fn resolves_variant_content(&self, tag: TagStr<'_>, style: Style) -> bool {
-        self.variant_content.is_some()
-            && style == Style::Plain
-            && tag.len() > 1
-            && tag.starts_with("!")
+        self.variant_content.is_some() && style == Style::Plain && is_local(tag)
+    }
+
+    /// Whether `Settings::resolve_tagged_value_content` applies to a scalar
+    /// with `tag` and `style`: it is on, the scalar is plain, the tag local.
+    pub(crate) fn resolves_value_content(&self, tag: TagStr<'_>, style: Style) -> bool {
+        self.value_content.is_some() && style == Style::Plain && is_local(tag)
+    }
+
+    /// The meaning of such a scalar's content: the Core schema's resolution
+    /// of `text` as an untagged plain scalar. `None` when
+    /// [`Resolver::resolves_value_content`] is false.
+    ///
+    /// # Errors
+    ///
+    /// As [`Resolver::variant_content`].
+    pub(crate) fn value_content(
+        &self,
+        tag: TagStr<'_>,
+        style: Style,
+        text: &str,
+    ) -> Result<Option<Resolved<'static>>, ResolveError> {
+        match self.value_content {
+            Some(core) if self.resolves_value_content(tag, style) => core.plain(text).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Whether merge keys are on for this document.

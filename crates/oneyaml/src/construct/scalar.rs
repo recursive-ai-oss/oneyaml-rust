@@ -99,17 +99,41 @@ pub(crate) fn is_merge_key(r: &Resolver, tag: &Tag<'_>, plain: bool, value: &str
 }
 
 /// The value of a resolved scalar with node tag `tag` (a custom tag's text
-/// is shared with the other nodes of the read).
-pub(crate) fn scalar_value(resolved: Resolved<'_>, text: Cow<'_, str>, tag: &Tag<'_>) -> Value {
+/// is shared with the other nodes of the read). `r` and `plain` decide the
+/// content of a custom-tagged scalar: a string, unless
+/// `Settings::resolve_tagged_value_content` reads it.
+pub(crate) fn scalar_value(
+    r: &Resolver,
+    resolved: Resolved<'_>,
+    text: Cow<'_, str>,
+    tag: &Tag<'_>,
+    plain: bool,
+    span: Span,
+) -> Result<Value, Error> {
+    Ok(match resolved {
+        Resolved::Custom(t) => {
+            let tag = tag.value_tag(t);
+            let style = if plain { Style::Plain } else { Style::NonPlain };
+            let content = r
+                .value_content(tag.parts(), style, &text)
+                .map_err(|e| resolve_error(e, &text, span))?;
+            let value = match content {
+                Some(c) => untagged_value(c, text),
+                None => Value::String(text.into_owned()),
+            };
+            Value::Tagged(Box::new(TaggedValue { tag, value }))
+        }
+        other => untagged_value(other, text),
+    })
+}
+
+/// The value of a scalar the schema resolved without a custom tag.
+fn untagged_value(resolved: Resolved<'_>, text: Cow<'_, str>) -> Value {
     match resolved {
         Resolved::Null => Value::Null,
         Resolved::Bool(b) => Value::Bool(b),
         Resolved::Number(n) => Value::Number(n),
-        Resolved::Str => Value::String(text.into_owned()),
-        Resolved::Custom(t) => Value::Tagged(Box::new(TaggedValue {
-            tag: tag.value_tag(t),
-            value: Value::String(text.into_owned()),
-        })),
+        Resolved::Str | Resolved::Custom(_) => Value::String(text.into_owned()),
     }
 }
 

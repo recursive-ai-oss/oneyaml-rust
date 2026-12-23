@@ -161,7 +161,6 @@ const DIVERGENCES: &[(&str, &str, &str)] = &[
     ("8MK2", "v,j,s", "non_specific_tag"),
     ("S4JQ", "v,j,s", "non_specific_tag"),
     ("UKK6/02", "v,j,s", "non_specific_tag"),
-    ("mig:enum-tags", "v,s", "tagged_scalar_value"),
     ("mig:enum-maps", "t:Drawing", "enum_map_form"),
     // Streams.
     ("8G76", "s", "empty_stream"),
@@ -247,15 +246,6 @@ const REASONS: &[(&str, &str)] = &[
         "non_specific_tag",
         "the non-specific tag `!` makes a scalar a string (YAML 1.2 \u{a7}6.9.1, suite 52DL, \
          S4JQ); serde_yaml_ng keeps it as a tag named `!` and resolves the content",
-    ),
-    (
-        "tagged_scalar_value",
-        "an untyped read (`Value`, a stream of `Value`s) keeps a custom-tagged scalar as the \
-         tagged string (`!Square 2.0` is `Tagged(\"!Square\", \"2.0\")`: a custom tag \
-         gives the schema no licence to read it as a number); serde_yaml_ng resolves the \
-         content. Typed enums agree: `Compat::serde_yaml()` turns on \
-         `resolve_tagged_variant_content`, which reads `!Square 2.0` into `Square(2.0)` and \
-         writes it that way",
     ),
     (
         "enum_map_form",
@@ -839,31 +829,6 @@ fn check_shape(reason: &str, s: &Source, bad: &[&Obs]) -> Result<(), String> {
                 .any(|o| ok(&o.theirs).contains("<!!>") && !ok(&o.ours).contains("<!!>"))
             {
                 return fail("theirs has no `!` tag");
-            }
-        }
-        "tagged_scalar_value" => {
-            // Theirs resolves a local-tagged scalar to a number; ours keeps
-            // the tagged string, in untyped reads only.
-            if bad.iter().any(|o| o.target != "v" && o.target != "s") {
-                return fail("a typed target disagrees");
-            }
-            let Some(v) = v else {
-                return fail("no v target");
-            };
-            let (a, b) = (ok(&v.ours), ok(&v.theirs));
-            let tagged_num = |t: &str| {
-                t.split("<!").skip(1).any(|r| {
-                    r.split_once('>')
-                        .is_some_and(|(_, c)| c.starts_with(['i', 'f']))
-                })
-            };
-            let tagged_str = |t: &str| {
-                t.split("<!")
-                    .skip(1)
-                    .any(|r| r.split_once('>').is_some_and(|(_, c)| c.starts_with('"')))
-            };
-            if !(tagged_num(b) && !tagged_num(a) && tagged_str(a)) {
-                return fail("no local-tagged number vs tagged string");
             }
         }
         "enum_map_form" => {

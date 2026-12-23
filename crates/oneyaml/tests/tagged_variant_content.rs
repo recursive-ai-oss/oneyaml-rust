@@ -15,8 +15,8 @@
 )]
 
 use oneyaml::{
-    Compat, Document, Emit, Layout, Settings, TaggedValue, Value, code, from_str, from_str_with,
-    from_value, from_value_with, path, to_string, to_string_with,
+    Compat, Document, Emit, Layout, Number, Settings, TaggedValue, Value, code, from_str,
+    from_str_with, from_value, from_value_with, path, to_string, to_string_with,
 };
 use serde::{Deserialize, Serialize};
 
@@ -154,7 +154,9 @@ fn only_local_tags_name_a_resolved_variant() {
 fn with_the_setting_off_nothing_changes() {
     for s in [
         Settings::new(),
-        Compat::serde_yaml().resolve_tagged_variant_content(false),
+        Compat::serde_yaml()
+            .resolve_tagged_variant_content(false)
+            .resolve_tagged_value_content(false),
     ] {
         let e = from_str_with::<Shape>("!Square 2.0", &s).unwrap_err();
         assert_eq!(e.code(), code::TYPE_MISMATCH);
@@ -170,11 +172,15 @@ fn with_the_setting_off_nothing_changes() {
 #[test]
 fn values_and_untyped_reads_keep_the_tagged_string() {
     let src = "a: !Square 2.0\nb: !Enabled true\n";
-    for s in [Settings::new(), on(), Compat::serde_yaml()] {
+    for s in [Settings::new(), on()] {
         let v: Value = from_str_with(src, &s).unwrap();
         assert_eq!(v["a"], tagged("!Square", "2.0"));
         assert_eq!(v["b"], tagged("!Enabled", "true"));
     }
+    // The preset also sets `resolve_tagged_value_content`.
+    let v: Value = from_str_with(src, &Compat::serde_yaml()).unwrap();
+    assert_eq!(v["a"].untag_ref(), &Value::from(Number::from(2.0)));
+    assert_eq!(v["b"].untag_ref(), &Value::from(true));
     // `deserialize_any` (an untyped target) is unchanged by the setting.
     // (`serde_json::Value` refuses a tagged scalar either way.)
     let json = |s: &Settings| {
@@ -205,8 +211,14 @@ fn from_value_agrees_with_from_str_under_the_setting() {
         for (src, want) in cases {
             let direct: Shape = from_str_with(src, &s).unwrap();
             let v: Value = from_str_with(src, &s).unwrap();
-            let via: Shape = from_value_with(v, &s).unwrap();
             assert_eq!(&direct, want, "{src}");
+            // A `Value` that holds the number keeps no text for a string.
+            if s.get_resolve_tagged_value_content() && *src == "!Named 123" {
+                let e = from_value_with::<Shape>(v, &s).unwrap_err();
+                assert_eq!(e.code(), code::TYPE_MISMATCH);
+                continue;
+            }
+            let via: Shape = from_value_with(v, &s).unwrap();
             assert_eq!(&via, want, "{src}");
         }
     }
@@ -390,7 +402,8 @@ enum Texts {
 /// content never resolves to null, so null-like text is never lost.
 #[test]
 fn the_value_path_never_resolves_tagged_content_to_null() {
-    let s = Compat::serde_yaml();
+    // The typed-enum setting alone: a `Value` holds the text.
+    let s = on();
     let via_value = |src: &str| {
         let v: Value = from_str_with(src, &s).unwrap();
         from_value_with::<Texts>(v, &s)
@@ -442,12 +455,7 @@ fn compat_output_round_trips_through_a_value() {
         assert_eq!(&direct, c, "{text:?}");
         let v: Value = from_str_with(&text, &s).unwrap();
         let via: Texts = from_value_with(v, &s).unwrap();
-        if *c == Texts::Opt(None) {
-            // Written `!Opt null`; its `Value` keeps the text (never null).
-            assert_eq!(via, Texts::Opt(Some("null".into())), "{text:?}");
-        } else {
-            assert_eq!(&via, c, "{text:?}");
-        }
+        assert_eq!(&via, c, "{text:?}");
     }
     // As one document.
     let text = to_string_with(&cases, &s).unwrap();

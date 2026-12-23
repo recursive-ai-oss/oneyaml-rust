@@ -10,7 +10,7 @@
 //! (`Layout::SerdeYaml` read back with
 //! `Settings::resolve_tagged_variant_content`) a newtype variant
 //! around a null, bool, or number is written `!Name value`, a form a
-//! `Value` cannot hold (its tagged scalars are strings), so the build keeps
+//! `Value` cannot hold (by default its tagged scalars are strings), so the build keeps
 //! the map form `Name: value` there. No
 //! intermediate `Value` of the document is built (that build was
 //! 43% of a typed write, and the document existed twice in memory).

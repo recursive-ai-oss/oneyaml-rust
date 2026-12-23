@@ -1609,7 +1609,7 @@ impl<'d> ScalarRef<'d> {
         let value = self.value();
         let plain = self.style() == ScalarStyle::Plain;
         let resolved = resolve(r, &tag, plain, &value, self.0.span())?;
-        Ok(scalar_value(resolved, value, &tag))
+        scalar_value(r, resolved, value, &tag, plain, self.0.span())
     }
 
     /// Whether the scalar has a tag property (`!x`, `!!str`, `!`).

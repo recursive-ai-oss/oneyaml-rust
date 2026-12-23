@@ -90,6 +90,7 @@ does is an opt-in departure from YAML 1.2, off by default:
 | Duplicate keys | error `Y1013` | as `serde_yaml`: an error in `Value`, `Mapping` and structs; the last value, with warning `Y1014`, in typed maps (`DuplicateKeys::SerdeYaml`, see [Duplicate keys](#duplicate-keys)) |
 | `0b1010`, `-0x10`, `+0x10` | strings (not YAML 1.2) | integers, as `serde_yaml` reads them (`yaml11_int_forms`) |
 | `!Square 2.0` into an enum | a tagged string: no `f64` content | `Square(2.0)`, read and written as `serde_yaml` does (`resolve_tagged_variant_content`, see [Enums](#enums)) |
+| `!Square 2.0` in a `Value` | the tagged string `"2.0"` | the tagged number 2.0, as `serde_yaml` holds it (`resolve_tagged_value_content`) |
 | Output layout | sequences indented under their key | `serde_yaml`'s layout, byte for byte where possible (`Layout::SerdeYaml`) |
 | Limits | `Limits::default()` | `Limits::default()` (presets never change limits) |
 
@@ -129,9 +130,15 @@ of any `Value`, and insertion order. The differences:
   `!!seq`) decide the type and are not kept. A tag's text is the full tag:
   `Tag::new("!x")` and `Tag::new("x")` are different tags (in `serde_yaml`
   they are equal).
-- **A custom-tagged scalar is a string.** `!celsius 21` is the tagged
-  *string* `"21"`: a custom tag gives the schema no licence to read it as a
-  number. `serde_yaml` resolves the content (`21`).
+- **A custom-tagged scalar is a string by default.** `!celsius 21` is the
+  tagged *string* `"21"`: a custom tag gives the schema no licence to read it
+  as a number. `serde_yaml` resolves the content (`21`), and so does
+  `Compat::serde_yaml()`
+  (`Settings::resolve_tagged_value_content`): a plain scalar with a local tag
+  holds what it would read as without the tag, a quoted or block scalar
+  stays a string. Write such a value with the same settings: `!celsius 21`
+  holding a number cannot be written with the default ones, which would read
+  it back as a string, and `to_string` returns error `Y3015`.
 - **The non-specific tag `!` makes a string** (YAML 1.2 §6.9.1): `! 12` is
   the string `"12"`, not a value tagged `!`.
 - **Numbers of any size.** `Number` holds any integer, beyond 64 and 128
@@ -387,13 +394,16 @@ application (your enum) decide:
   settings, e.g. `yaml11_int_forms`): `!Square 2.0` is `Square(2.0)`,
   `!Enabled true` is `Enabled(true)`. A string target still gets the text
   (`!Named 123` is `Named("123")`).
-* **Unchanged.** `Value` keeps `Tagged("!Square", String("2.0"))`, and
-  untyped reads (`deserialize_any`) see the tagged string. Quoted content
+* **Typed enums only.** This setting leaves `Value` at
+  `Tagged("!Square", String("2.0"))`, and untyped reads (`deserialize_any`)
+  see the tagged string; `Compat::serde_yaml()` also sets
+  `resolve_tagged_value_content`, under which both see the number. Quoted content
   stays a string (`!Square '2.0'` is text), and global or
   `%TAG`-expanded tags never resolve. `from_value_with` and
   `NodeRef::deserialize` read with the same setting (a `Value` keeps no
-  scalar style, so `from_value_with` resolves the content of a tagged
-  string whatever its quoting was: see
+  scalar style, so without `resolve_tagged_value_content`,
+  `from_value_with` resolves the content of a tagged string whatever its
+  quoting was: see
   [`from_value`](#from_value--to_value-mapping-sequence)).
 * **Writing.** Under `Layout::SerdeYaml` read back with the setting (as in
   `Compat::serde_yaml()`), such variants are written `!Name value`, byte
@@ -417,9 +427,9 @@ assert_eq!(
 );
 assert_eq!(oneyaml::to_string_with(&Shape::Square(2.0), &compat)?, "!Square 2.0\n");
 
-// Only typed enums change: the `Value` is still the tagged string.
+// The preset's `Value` holds the number, as serde_yaml's does.
 let v: Value = oneyaml::from_str_with("!Square 2.0", &compat)?;
-assert_eq!(v.untag_ref().as_str(), Some("2.0"));
+assert_eq!(v.untag_ref().as_f64(), Some(2.0));
 // Quoted content is text.
 assert!(oneyaml::from_str_with::<Shape>("!Square '2.0'", &compat).is_err());
 // The setting alone, on top of any other settings:
@@ -459,40 +469,39 @@ assert_eq!(plain.len(), 2);
 # Ok::<(), oneyaml::Error>(())
 ```
 
-Two differences from `from_str`, both because a `Value` keeps only the
-meaning of a scalar, not how it was written:
+Differences from `from_str`, because a `Value` keeps only the meaning of a
+scalar, not how it was written:
 
 * As in `serde_yaml`, a `Value` has no source text, so `from_value` reads
   a number into a `String` field only if it was a string (a `Value` read
-  from `port: 8080` holds the number 8080).
-* Under `resolve_tagged_variant_content` (see
+  from `port: 8080` holds the number 8080). Under `Compat::serde_yaml()`
+  the same holds for a tagged number: `!Named 123` reads from text into
+  `Named("123")`, and its `Value` does not.
+* Under `resolve_tagged_variant_content` alone (see
   [Enums](#tagged-scalar-variants-resolve_tagged_variant_content)),
   `from_value_with` resolves the content of every tagged string a typed
-  enum reads, quoted or not: `from_str_with` refuses `!Square '2.0'` as a
-  `Square(f64)`, but the `Value` read from it, `Tagged("!Square", "2.0")`,
-  is the same as the one read from `!Square 2.0`, and `from_value_with`
-  reads it as `Square(2.0)`. It resolves to a bool or a number only, never
-  to null: `!Opt 'null'` and `!Opt null` are the same `Value`, so
-  `from_value_with` reads both as `Opt(Some("null"))` into an
-  `Option<String>` (text is never lost), and `!Maybe null` into an
-  `Option<u8>` is an error there (`from_str_with` gives `Maybe(None)`).
+  enum reads, quoted or not, because a tagged `Value` holds a string for
+  both: `from_str_with` refuses `!Square '2.0'` as a `Square(f64)`, and
+  `from_value_with` reads it as `Square(2.0)`. It resolves to a bool or a
+  number only, never to null. With `resolve_tagged_value_content`, as in
+  `Compat::serde_yaml()`, the `Value` tells the two apart, and both reads
+  agree.
 
 ```rust
-use oneyaml::{Compat, Value};
+use oneyaml::{Compat, Settings, Value};
 
 #[derive(Debug, PartialEq, serde::Deserialize)]
 enum Shape { Square(f64) }
 
 let compat = Compat::serde_yaml();
-assert!(oneyaml::from_str_with::<Shape>("!Square '2.0'", &compat).is_err());
 let v: Value = oneyaml::from_str_with("!Square '2.0'", &compat)?;
-assert_eq!(oneyaml::from_value_with::<Shape>(v, &compat)?, Shape::Square(2.0));
+assert!(oneyaml::from_value_with::<Shape>(v, &compat).is_err());
 
-#[derive(Debug, PartialEq, serde::Deserialize)]
-enum E { Opt(Option<String>) }
-// Never resolved to null through a `Value`:
-let v: Value = oneyaml::from_str_with("!Opt 'null'", &compat)?;
-assert_eq!(oneyaml::from_value_with::<E>(v, &compat)?, E::Opt(Some("null".into())));
+// The typed-enum setting alone:
+let s = Settings::new().resolve_tagged_variant_content(true);
+assert!(oneyaml::from_str_with::<Shape>("!Square '2.0'", &s).is_err());
+let v: Value = oneyaml::from_str_with("!Square '2.0'", &s)?;
+assert_eq!(oneyaml::from_value_with::<Shape>(v, &s)?, Shape::Square(2.0));
 # Ok::<(), oneyaml::Error>(())
 ```
 
@@ -566,7 +575,6 @@ occurring). Output-layout divergences are listed in
 | `misreads_valid` | both read it, `serde_yaml`'s value is not the spec's (`?foo` in flow, anchors ending in `:`, trailing-space lines in block scalars) | correctness first |
 | `tags_kept` | `!!set`, `!!omap`, `!!binary`, global tags are kept | `Value` keeps tags |
 | `non_specific_tag` | `! 12` is the string `"12"` | YAML 1.2 §6.9.1 |
-| `tagged_scalar_value` | an untyped read (`Value`) keeps `!Square 2.0` as the tagged string; typed enums agree (`resolve_tagged_variant_content`) | a custom tag gives the schema no licence to resolve |
 | `enum_map_form` | oneyaml reads `Circle: {r: 1}`; `serde_yaml` needs `singleton_map` | reading more forms is compatible |
 | `empty_stream` | an empty stream has zero documents for the `Deserializer` iterator | YAML 1.2 §9.2 |
 | `leading_zero_int` | `0644` is 644, not `"0644"` | YAML 1.2 Core §10.3.2 |

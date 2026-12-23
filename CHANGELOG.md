@@ -22,7 +22,7 @@ unchanged (Rust 1.85). `oneyaml-syntax` moves to 0.3.0 because it refuses
 input it used to accept. The optional `serde_json` dependency now needs
 1.0.157 or later.
 
-**Upgrading from 1.3.** No public item is removed or changed. Three things to
+**Upgrading from 1.3.** No public item is removed or changed. Four things to
 know:
 
 - **Reading after an edit is fast again.** If your program edits a document
@@ -40,6 +40,11 @@ know:
   anchors: replacing a value could drop its anchor, and `set_anchor` could put
   the anchor on a mapping's first key instead of on the mapping. Details are
   under *Fixed*.
+- **If you use `Compat::serde_yaml()` and your files have tagged scalars** such
+  as `!Square 2.0`, a `Value` now holds the number 2.0, as in `serde_yaml`,
+  and no longer the string. Write such a value with `to_string_with` and the
+  same settings: `to_string` refuses it with error `Y3015`. Without the preset
+  nothing changes. Details, and how to keep the strings, are under *Fixed*.
 
 ### Added
 
@@ -58,6 +63,27 @@ know:
 
 ### Fixed
 
+- **`Compat::serde_yaml()` now gives a tagged scalar in a `Value` the kind
+  `serde_yaml` gives it.** `!Square 2.0` holds the number 2.0, so converting
+  the value to JSON gives `{"!Square":2.0}`, not `{"!Square":"2.0"}`.
+  Integers, floats, booleans and nulls (an empty `!Square` too) follow the
+  same rule; quoted and block scalars, and global or `%TAG`-expanded tags,
+  stay strings. This is the new setting
+  `Settings::resolve_tagged_value_content`, on in the preset only; the
+  default settings are unchanged. If your program uses the preset and relied
+  on the string:
+  - `as_str()` on such a content now returns `None`; read it with `as_f64()`,
+    `as_i64()`, `as_bool()` or `is_null()`. Reading a `String` from it in a
+    `Value` is a type error, as in `serde_yaml`.
+  - Tagged keys are compared by the value: `!t 0x10` and `!t 16` are now
+    duplicates, and `!t 1` and `!t '1'` are now two keys.
+  - `from_value_with` no longer reads a tagged string as a number:
+    `!Square '2.0'` is refused as a `Square(f64)`, as when read from text.
+  - `to_string` with the default settings refuses such a value (`Y3015`),
+    since it would read back as a string. Write it with `to_string_with` and
+    the preset.
+  - To keep the strings, add `.resolve_tagged_value_content(false)` to the
+    preset.
 - **Characters that are not printable** are now a syntax error in the content
   of a literal or folded block scalar, and in the name or parameters of a
   reserved directive (any but `%YAML` and `%TAG`). Both were accepted.

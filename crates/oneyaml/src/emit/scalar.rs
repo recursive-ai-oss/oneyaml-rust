@@ -40,8 +40,8 @@ use oneyaml_core::{
 
 use crate::document::ScalarStyle;
 use crate::error::Error;
-use crate::resolve::{ResolveError, Resolved, Resolver, Style as ResolveStyle, TagInput};
-use crate::value::{MAX_CONVERTED_DIGITS, Number, TagStr};
+use crate::resolve::{ResolveError, Resolved, Resolver, Style as ResolveStyle, TagInput, is_local};
+use crate::value::{MAX_CONVERTED_DIGITS, Number, TagStr, Value};
 
 /// Longest implicit key, in bytes of its written form (YAML 1.2.2 §7.4.2:
 /// 1024 characters; bytes are never fewer than characters).
@@ -135,6 +135,9 @@ pub(crate) struct Rules {
     /// `Settings::resolve_tagged_variant_content`: a newtype variant around
     /// a null, bool, or number is written `!Name value`.
     tagged_scalar_variants: bool,
+    /// `Settings::resolve_tagged_value_content`: a locally tagged null,
+    /// bool, or number reads back as itself.
+    tagged_values: bool,
     /// The reading settings' `Limits::max_scalar_len`: the longest tag the
     /// output may carry (a longer one would not read back).
     max_tag_len: usize,
@@ -219,6 +222,7 @@ impl Rules {
             // Only when the output reads back that way.
             tagged_scalar_variants: flavor == Flavor::SerdeYaml
                 && reading.get_resolve_tagged_variant_content(),
+            tagged_values: reading.get_resolve_tagged_value_content(),
             max_tag_len: reading.get_limits().get_max_scalar_len(),
             schema_floor: false,
             key_floor: false,
@@ -304,6 +308,17 @@ impl Rules {
     /// `Settings::resolve_tagged_variant_content`.
     pub(crate) fn tagged_scalar_variants(&self) -> bool {
         self.tagged_scalar_variants
+    }
+
+    /// Whether `content` under `tag` reads back as written: a collection or
+    /// a string always (quoted as needed); a null, bool, or number only
+    /// under a local tag with `Settings::resolve_tagged_value_content`.
+    pub(crate) fn tag_takes(&self, tag: TagStr<'_>, content: &Value) -> bool {
+        match content {
+            Value::String(_) | Value::Sequence(_) | Value::Mapping(_) => true,
+            Value::Null | Value::Bool(_) | Value::Number(_) => self.tagged_values && is_local(tag),
+            Value::Tagged(_) => false,
+        }
     }
 
     /// The style for `text` written as a node whose literal block would sit

@@ -125,6 +125,7 @@ a named `Settings` method, **off by default**:
 | `yaml11_int_forms` | `0b1010` and signed hexadecimal (`-0x1F`) are integers | `Compat::yaml_1_1()`, `Compat::serde_yaml()` |
 | `honor_version_directive` | `%YAML 1.1` switches its document to the `Compat::yaml_1_1()` behaviours (otherwise: read as 1.2, with a warning) | none |
 | `resolve_tagged_variant_content` | a typed enum reads `!Square 2.0` as `Square(2.0)` | `Compat::serde_yaml()` |
+| `resolve_tagged_value_content` | `!Square 2.0` holds the number 2.0, not the string | `Compat::serde_yaml()` |
 | `lenient_inline_colons` | a same-line `: ` inside an unquoted block value is text, always with a warning (otherwise: error `Y0027` with a quoting fix) | none |
 
 The YAML 1.1 settings only add meanings on top of the Core schema. The

@@ -820,6 +820,7 @@ fn unsupported_schema_reports_internal() {
         active: Active::Unsupported,
         merge_keys: false,
         variant_content: None,
+        value_content: None,
     };
     for tag in [
         TagInput::Absent,

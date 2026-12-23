@@ -239,7 +239,8 @@ fn run<'a>(
                     None
                 } else {
                     let r = resolve(&cx.resolver, &tag, plain, &value, span)?;
-                    Some((Built::Value(scalar_value(r, value, &tag)), span, replayed))
+                    let v = scalar_value(&cx.resolver, r, value, &tag, plain, span)?;
+                    Some((Built::Value(v), span, replayed))
                 }
             }
             Node::SeqStart { tag } => {
