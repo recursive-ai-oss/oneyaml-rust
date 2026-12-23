@@ -7614,8 +7614,9 @@ fn nth_value(t: NodeRef<'_>, index: usize) -> Result<Result<TreeId, usize>, Edit
 /// edit that gives the node a new id (`set`, `set_scalar`, `set_anchor`,
 /// removing a collection's last entry) updates the handle, which keeps
 /// naming the node; an edit that creates a node (`push`, `insert`,
-/// `insert_at`, `replace_at`, `push_alias`, `insert_alias`,
-/// `insert_merge`, `insert_removed`) returns a handle to it.
+/// `insert_at`, `insert_entry_at`, `replace_at`, `push_alias`,
+/// `insert_alias`, `insert_merge`, `insert_removed`) returns a handle to
+/// it. The `*_styled` edits do as their unstyled forms.
 ///
 /// So edits chain:
 ///
@@ -7667,7 +7668,38 @@ fn nth_value(t: NodeRef<'_>, index: usize) -> Result<Result<TreeId, usize>, Edit
 /// Mapping and sequence operations on an alias edit its anchored node;
 /// [`NodeMut::set`] on an alias replaces the alias itself.
 ///
-/// **Comments**: a mapping entry is named by its key, so on a
+/// # Styles and positions
+///
+/// An edit writes a value in the style of what it replaces or of its
+/// neighbours. To choose the style, use the `*_styled` form of the edit with
+/// a [`NodeStyle`](crate::NodeStyle), or with a
+/// [`StyleRequest`](crate::StyleRequest) to style the nodes inside the value.
+/// [`NodeMut::insert`] appends a new entry; [`NodeMut::insert_entry_at`] puts
+/// it at a position:
+///
+/// ```
+/// use oneyaml::{Document, NodeStyle};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut doc = Document::parse("name: test\nrun: make\n")?;
+/// let mut step = doc.root_mut()?;
+/// step.insert_entry_at(1, "shell", "bash")?;
+/// step.insert_styled("run", "make\nmake test\n", NodeStyle::Literal)?;
+/// step.insert_styled("branches", ["main", "dev"], NodeStyle::Flow)?;
+/// assert_eq!(
+///     doc.to_string(),
+///     "name: test\nshell: bash\nrun: |\n  make\n  make test\nbranches: [main, dev]\n"
+/// );
+/// # Ok(())
+/// # }
+/// ```
+///
+/// To write to a path that may not exist yet, start from
+/// [`Document::get_path_or_create`] and call [`NodeMut::set_styled`] on it.
+///
+/// # Comments
+///
+/// A mapping entry is named by its key, so on a
 /// handle to a mapping **value** the comment edits act on its entry:
 /// [`NodeMut::set_leading`], [`NodeMut::set_trailing`] and
 /// [`NodeMut::set_blank_lines_before`] edit the key's comments and the
@@ -7887,7 +7919,8 @@ impl<'d> NodeMut<'d> {
     /// `value`: replaces its value (keeping the entry's comments and the
     /// value's anchor), or appends a new entry laid out like its siblings.
     /// A key that is only merged in (`<<`) gets an own, shadowing
-    /// entry. Returns a handle to the value.
+    /// entry. Returns a handle to the value. To put a new entry elsewhere
+    /// than at the end, use [`NodeMut::insert_entry_at`].
     ///
     /// ```
     /// use oneyaml::Document;

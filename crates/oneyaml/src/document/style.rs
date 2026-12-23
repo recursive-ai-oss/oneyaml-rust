@@ -33,12 +33,31 @@ use crate::value::Value;
 ///
 /// See [`NodeMut::set_styled`](crate::NodeMut::set_styled), and
 /// [`StyleRequest`] to style the nodes inside a collection.
+///
+/// ```
+/// use oneyaml::{Document, NodeStyle};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut doc = Document::parse("name: 'web'\n")?;
+/// let mut root = doc.root_mut()?;
+/// root.insert_styled("tier", "front", NodeStyle::Plain)?;
+/// root.insert_styled("motd", "hi\nthere\n", NodeStyle::Literal)?;
+/// // Plain, `123` would be a number, so the string keeps quotes.
+/// root.insert_styled("build", "123", NodeStyle::Plain)?;
+/// // A number is never quoted.
+/// root.insert_styled("port", 80, NodeStyle::DoubleQuoted)?;
+/// assert_eq!(
+///     doc.to_string(),
+///     "name: 'web'\ntier: front\nmotd: |\n  hi\n  there\nbuild: '123'\nport: 80\n"
+/// );
+/// # Ok(())
+/// # }
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeStyle {
     /// An unquoted scalar, where the document reads the text as that
-    /// string. A `yes` in a YAML 1.2 document can be plain, although a new
-    /// string written without a style is quoted for older readers.
+    /// string: `yes` can be plain in a YAML 1.2 document, `123` cannot.
     Plain,
     /// A `'…'` scalar.
     SingleQuoted,
@@ -85,32 +104,33 @@ impl From<ScalarStyle> for NodeStyle {
 ///
 /// Every styled method takes `impl Into<StyleRequest>`, so a single
 /// [`NodeStyle`] can be passed as it is to style the value itself. The
-/// request owns its data.
+/// request owns its data. Build one with [`StyleRequest::at`], or collect it
+/// from `(Path, NodeStyle)` pairs.
 ///
 /// In a path, the empty path is the value itself; a key segment names a
 /// mapping entry by a string key, or else by the key the document reads that
 /// text as when it is a plain scalar (`"80"` and `"0x50"` also find the key
-/// `80`); an index segment
-/// names a sequence item, or the integer key of a mapping. A path that names
-/// nothing in the value is ignored. When a node is named twice, the later
-/// style wins. Only values are styled: mapping keys are written as by the
-/// unstyled edit.
+/// `80`); an index segment names a sequence item, or the integer key of a
+/// mapping. A path that names nothing in the value is ignored. When a node is
+/// named twice, the later style wins. Only values are styled: mapping keys
+/// are written as by the unstyled edit.
 ///
 /// ```
 /// use oneyaml::{Document, NodeStyle, StyleRequest, path};
 ///
-/// let mut doc = Document::parse("jobs:\n  build: {}\n").unwrap();
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut doc = Document::parse("jobs:\n  build: {}\n")?;
 /// let steps = StyleRequest::new()
 ///     .at(path![1], NodeStyle::Literal)
 ///     .at(path![2], NodeStyle::DoubleQuoted);
-/// doc.get_mut("jobs")
-///     .unwrap()
-///     .insert_styled("test", ["a", "b\nc\n", "d"], steps)
-///     .unwrap();
+/// doc.get_mut("jobs")?
+///     .insert_styled("test", ["a", "b\nc\n", "d"], steps)?;
 /// assert_eq!(
 ///     doc.to_string(),
 ///     "jobs:\n  build: {}\n  test:\n    - a\n    - |\n      b\n      c\n    - \"d\"\n",
 /// );
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StyleRequest {

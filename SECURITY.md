@@ -13,7 +13,7 @@ want to hear about it.
 | `oneyaml` 1.x | yes: the latest 1.x release |
 | `oneyaml-core` 1.x | yes: the latest 1.x release |
 | `oneyaml-syntax` | the latest release only (its own semver track) |
-| any 0.x release | no: upgrade to 1.x |
+| `oneyaml` and `oneyaml-core` 0.x | no: upgrade to 1.x |
 
 Fixes are released as a patch of the latest minor version. Security
 fixes are the one case where `Limits::default()` may be tightened within

@@ -5,7 +5,7 @@
 **serde and lossless, comment-preserving editing for YAML 1.2, in one
 crate.** Both run on one parser and one interpretation of the file, so a
 typed read and an edit never disagree about what it means. Correct by
-default, no `unsafe`, no panics on any input.
+default, with no `unsafe` code.
 
 [![crates.io](https://img.shields.io/crates/v/oneyaml.svg)](https://crates.io/crates/oneyaml)
 [![docs.rs](https://img.shields.io/docsrs/oneyaml)](https://docs.rs/oneyaml)
@@ -45,9 +45,11 @@ better; hatched bars are workloads where oneyaml is slower):
   decimal integer; every YAML 1.1 behaviour, `<<` merge keys included,
   is a named setting, off by default. Checked against the full
   yaml-test-suite ([conformance results](docs/conformance.md)).
-- **Safe on any input.** No `unsafe`, no panics, resource limits on
-  every read and a `Limits::untrusted()` profile for network input;
-  fuzzed ([crates/fuzz](crates/fuzz/README.md)) and tested against five
+- **Made for input you don't control.** The three crates forbid `unsafe`
+  code, and a panic caused by input is treated as a
+  [security bug](SECURITY.md#what-counts). For input from outside, use
+  [`Limits::untrusted()`](crates/oneyaml/README.md#untrusted-input).
+  Fuzzed ([crates/fuzz](crates/fuzz/README.md)) and tested against five
   other YAML libraries.
 - **Fast, with the losses shown.** Fewer instructions than each
   competitor on every workload in the chart above but one: yaml-edit
@@ -68,35 +70,40 @@ cargo add oneyaml serde -F serde/derive
 
 ## Quick start
 
-Read and write typed data with serde, then edit a document in place:
-the edit changes only what you touched, and the comment stays.
+Parse a document once, read part of it into your own type with serde, then
+edit it in place: only what you touched changes, and the comment stays.
 
 ```rust
 use oneyaml::Document;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Deserialize, Serialize)]
-struct Config { name: String, port: u16 }
+#[derive(Deserialize)]
+struct Server { host: String, port: u16 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // serde: read and write typed data.
-    let cfg: Config = oneyaml::from_str("name: web\nport: 8080\n")?;
-    assert_eq!(oneyaml::to_string(&cfg)?, "name: web\nport: 8080\n");
+    let mut doc = Document::parse(
+        "server:\n  host: localhost\n  port: 8080  # public\ntags: [web]\n",
+    )?;
 
-    // Read values from a document.
-    let mut doc = Document::parse("server:\n  port: 8080  # public\ntags: [web]\n")?;
-    assert_eq!(doc.get_path("server.port").and_then(|n| n.as_u64()), Some(8080));
+    // Read part of it into a struct.
+    let server: Server = doc.get("server").ok_or("no server")?.deserialize()?;
+    assert_eq!((server.host.as_str(), server.port), ("localhost", 8080));
 
     // Edit it: everything else, comments included, stays byte for byte.
     doc.set_path("server.port", 9090)?;
-    doc.get_mut("tags")?.push("api")?;
-    assert_eq!(doc.to_string(), "server:\n  port: 9090  # public\ntags: [web, api]\n");
+    assert_eq!(
+        doc.to_string(),
+        "server:\n  host: localhost\n  port: 9090  # public\ntags: [web]\n"
+    );
     Ok(())
 }
 ```
 
-Errors come with a `Y####` code, a source snippet and a suggested fix;
-see [diagnostics](crates/oneyaml/README.md#diagnostics). For input from
+To read or write a whole file as your own types, without a `Document`, use
+`oneyaml::from_str` and `oneyaml::to_string`.
+
+Every error has a `Y####` code, and the errors for common mistakes suggest
+a fix; see [diagnostics](crates/oneyaml/README.md#diagnostics). For input from
 the network, use [`Limits::untrusted()`](crates/oneyaml/README.md#untrusted-input);
 for docker-compose-style `<<` merge keys, turn on
 [`merge_keys`](crates/oneyaml/README.md#merge-keys-).

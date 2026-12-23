@@ -2105,6 +2105,8 @@ pub struct NodeId(oneyaml_syntax::tree::NodeId);
 /// 1,024 entries around it (read only when the new text has a layout to
 /// copy). An insertion reads at most those entries and a few dozen siblings
 /// for the quotes, and keeps nothing, whatever the size of the document.
+/// To choose the style yourself, use the styled edits of [`NodeMut`]
+/// ([`NodeMut::set_styled`] and the others).
 ///
 /// **Limitations** (each refusal changes nothing).
 /// These are refused with [`EditError::Unsupported`], whose `reason`

@@ -32,10 +32,10 @@ pub enum EditError {
         /// The path of that node.
         at: Path,
     },
-    /// An index past the end of a sequence.
+    /// An index past the end of a sequence or mapping.
     #[non_exhaustive]
     IndexOutOfBounds {
-        /// The path of the sequence.
+        /// The path of the sequence or mapping.
         at: Path,
         /// The index asked for.
         index: usize,

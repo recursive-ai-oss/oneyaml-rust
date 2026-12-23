@@ -9,8 +9,9 @@
 
 ## Checklist
 
-- [ ] `cargo t1` passes (CI runs the full set).
-- [ ] `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- [ ] `cargo t1` passes (CI runs the same fast set).
+- [ ] `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass locally.
+- [ ] The [MSRV check](https://github.com/recursive-ai-oss/oneyaml-rust/blob/main/CONTRIBUTING.md#minimum-supported-rust-version) passes locally.
 - [ ] Any change to golden output, corpora or benchmark baselines is explained.
 - [ ] No new runtime dependency, no `unsafe`, no panicking path.
 - [ ] `CHANGELOG.md` has an entry; a breaking change is flagged as one.

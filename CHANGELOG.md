@@ -17,57 +17,84 @@ Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 
 ## Unreleased
 
-**Upgrading from 1.3.** Input that 1.3.0 accepts is now refused if it holds
-a character that is not printable in the content of a block scalar, or in the
-name or parameters of a directive other than `%YAML` and `%TAG` (see
-*Fixed*). To keep such a character in a string, write the string
-double-quoted and escape it (`"a\x01b"`). No public item is removed or
-changed.
+`oneyaml-syntax` moves to 0.3.0 with this release, because it refuses input it
+used to accept.
+
+**Upgrading from 1.3.** No public item is removed or changed. Three things to
+know:
+
+- **Reading after an edit is fast again.** If your program edits a document
+  and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
+  take several times as long as 1.2.0, and longer still when patches are
+  refused; this release brings that back to about 1.2.0's speed, and those
+  reads always returned correct results. Details are under *Performance*.
+- **Some input that 1.3.0 accepted is now refused:** a character that is not
+  printable, such as a control character, in the content of a block scalar
+  (`|` or `>`), or in the name or parameters of a directive other than `%YAML`
+  and `%TAG`. The error is the new code `Y0036`. To keep such a character in a
+  string, write the string double-quoted and escape it (`"a\x01b"`). Details
+  are under *Fixed*.
+- **Two anchor bugs are fixed**, which matter if you edit files with tags and
+  anchors: replacing a value could drop its anchor, and `set_anchor` could put
+  the anchor on a mapping's first key instead of on the mapping. Details are
+  under *Fixed*.
 
 ### Added
 
-- Edits that choose a style: `NodeMut::set_styled`, `insert_styled`,
-  `push_styled`, `insert_at_styled` and `replace_at_styled` write a value with
-  plain, single-quoted, double-quoted, literal or folded scalars and block or
-  flow collections (`NodeStyle`). A `StyleRequest` also styles the nodes
-  inside the value, by path. A style that cannot hold a value falls back to
-  one that can; the value is always read back as given, and a styled edit is
+- **Edits that choose a style.** `NodeMut::set_styled`, `insert_styled`,
+  `push_styled`, `insert_at_styled` and `replace_at_styled` write a value in
+  the `NodeStyle` you ask for: plain, single-quoted, double-quoted, literal or
+  folded scalars, and block or flow collections. A `StyleRequest` also styles
+  the nodes inside the value, by path.
+
+  A style never changes the value: it is always read back as given, and a
+  style that cannot hold it falls back to one that can. A styled edit is
   refused only where the edit without a style is.
-- `NodeMut::insert_entry_at` and `insert_entry_at_styled`: insert a new
-  mapping entry at a position.
+- **Inserting a mapping entry at a position.** `NodeMut::insert_entry_at` and
+  `insert_entry_at_styled` insert a new entry at an index instead of at the
+  end.
 
 ### Fixed
 
-- Reading after an edit was much slower in 1.3.0 than in 1.2.0 for wide
-  collections (64 items, or 32 entries, or more): the first few reads each
-  walked the collection. A sequence, and a mapping of long entries, are
-  indexed on the first lookup again. A mapping of short entries (about 64
-  bytes a key or value or less) is walked once and indexed on its next
-  lookup. Edit scripts on large lists and Helm-style values files are faster
-  too.
-- A patch refused after looking keys up could leave a wide mapping to be
-  walked again by every round of reads and refused patches, never keeping its
-  index.
-- The cost, compared with 1.3.0: a single edit, read by position or `len` of
-  a long sequence or a mapping of long entries goes back to what it cost in
-  1.2.0. So does anything that looks a wide mapping of short entries up twice
-  or more, such as an edit script with two edits of a large flat mapping. A
-  single edit of an existing key there stays as cheap as in 1.3.0.
-- A character that is not printable (YAML 1.2.2 §5.1: a C0 control other than
-  tab, DEL, a C1 control other than U+0085, U+FFFE or U+FFFF) is now a syntax
-  error in the content of a literal or folded block scalar, and in the name or
-  parameters of a reserved directive. Both were accepted. The error is the new
-  code `Y0036`, at the first such character; in a comment it stays `Y0034`.
-  A recovering parse reports it, keeps the text as written and goes on.
-  Quoted scalars are unchanged: they allow every character from U+0020 up.
-- Replacing a value could drop its anchor, leaving its aliases naming
+- **Characters that are not printable** are now a syntax error in the content
+  of a literal or folded block scalar, and in the name or parameters of a
+  reserved directive (any but `%YAML` and `%TAG`). Both were accepted.
+  - The characters (YAML 1.2.2 §5.1): DEL, U+FFFE, U+FFFF, any C0 control
+    except tab, and any C1 control except U+0085.
+  - The error is the new code `Y0036`, at the first such character. In a
+    comment it stays `Y0034`.
+  - A recovering parse reports it, keeps the text as written and goes on.
+  - Quoted scalars are unchanged: they allow every character from U+0020 up.
+- **Replacing a value could drop its anchor**, leaving its aliases naming
   nothing, when the node was written with a tag before the anchor
   (`a: !l &x v`) and the new value did not keep the tag. The anchor is now
-  kept, as it is when it comes first. Where the old value holds a comment
-  that has no place beside the kept anchor, such an edit is refused, as it
-  already was when the anchor comes first.
-- `set_anchor` on a block mapping whose first key starts with a tag or a flow
-  collection put the anchor on that key instead.
+  kept, as it is when it comes first. Where the old value holds a comment that
+  has no place beside the kept anchor, such an edit is refused, as it already
+  was when the anchor comes first.
+- **`set_anchor` could anchor the wrong node:** on a block mapping whose first
+  key starts with a tag or a flow collection, it put the anchor on that key
+  instead of on the mapping.
+
+### Performance
+
+- **Reads after an edit of a wide collection** (64 items, or 32 entries, or
+  more) were much slower in 1.3.0 than in 1.2.0, because the first few reads
+  each walked the collection.
+  - A sequence, and a mapping of long entries, are indexed on the first lookup
+    again. A mapping of short entries (about 64 bytes a key or value or less)
+    is walked once and indexed on its next lookup.
+  - A patch refused after looking keys up could leave a wide mapping to be
+    walked again by every round of reads and refused patches, never keeping
+    its index. It now keeps one.
+  - Edit scripts on large lists and Helm-style values files are faster too.
+- **What this costs, compared with 1.3.0.** A single edit, read by position or
+  `len` of a long sequence or a mapping of long entries goes back to what it
+  cost in 1.2.0. So does anything that looks a wide mapping of short entries up
+  twice or more, such as an edit script with two edits of a large flat mapping.
+  A single edit of an existing key there stays as cheap as in 1.3.0.
+- **Loading block scalars** pays for the new check of their characters: with
+  text that is not all ASCII, 2 to 7% more time for scalars of a few lines and
+  10 to 22% more for one scalar of 200 KB. ASCII text loads as fast as before.
 
 ## 1.3.0 — 2026-12-18
 

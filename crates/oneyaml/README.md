@@ -3,7 +3,7 @@
 **serde and lossless, comment-preserving editing for YAML 1.2, in one
 crate.** Both run on one parser and one interpretation of the file, so a
 typed read and an edit never disagree about what it means. Correct by
-default, no `unsafe`, no panics on any input.
+default, with no `unsafe` code.
 
 [![crates.io](https://img.shields.io/crates/v/oneyaml.svg)](https://crates.io/crates/oneyaml)
 [![docs.rs](https://img.shields.io/docsrs/oneyaml)](https://docs.rs/oneyaml)
@@ -53,11 +53,11 @@ better; hatched bars are workloads where oneyaml is slower):
   <!-- oracles:conformance:begin -->
   yaml-test-suite `data-2022-01-17`, 402 cases: **402/402** under the standard criterion (valid 308/308, error 94/94), **402/402** strict (exact events, error prefixes and codes), and 308/308 valid inputs round-trip byte for byte ([evidence, other Rust parsers' scores and how to reproduce](https://github.com/recursive-ai-oss/oneyaml-rust/blob/main/docs/conformance.md)).
   <!-- oracles:conformance:end -->
-- **Safe on any input.** Every published crate is
-  `#![forbid(unsafe_code)]`. Every input gives a value or an error, every
-  fallible API returns `Result` or `Option`, and parsing is iterative, so
-  deep nesting can't overflow the stack. Every read enforces resource
-  limits; for input from the network, use
+- **Made for input you don't control.** The three published crates are
+  `#![forbid(unsafe_code)]`, and a panic caused by input is treated as a
+  [security bug](https://github.com/recursive-ai-oss/oneyaml-rust/blob/main/SECURITY.md#what-counts).
+  Parsing is iterative, so deep nesting can't overflow the stack. For
+  input from outside, use
   [`Limits::untrusted()`](#untrusted-input). Parsing, serde, editing,
   comments and diagnostics are fuzzed
   ([crates/fuzz](https://github.com/recursive-ai-oss/oneyaml-rust/blob/main/crates/fuzz/README.md))
@@ -90,39 +90,45 @@ cargo add oneyaml serde -F serde/derive
 
 ## Quick start
 
-Read and write typed data with serde, then edit a document in place:
-the edit changes only what you touched, and the comment stays.
+Parse a document once, read part of it into your own type with serde, then
+edit it in place: only what you touched changes, and the comment stays.
 
 ```rust
 use oneyaml::Document;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Deserialize, Serialize)]
-struct Config { name: String, port: u16 }
+#[derive(Deserialize)]
+struct Server { host: String, port: u16 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // serde: read and write typed data.
-    let cfg: Config = oneyaml::from_str("name: web\nport: 8080\n")?;
-    assert_eq!(oneyaml::to_string(&cfg)?, "name: web\nport: 8080\n");
+    let mut doc = Document::parse(
+        "server:\n  host: localhost\n  port: 8080  # public\ntags: [web]\n",
+    )?;
 
-    // Read values from a document.
-    let mut doc = Document::parse("server:\n  port: 8080  # public\ntags: [web]\n")?;
-    assert_eq!(doc.get_path("server.port").and_then(|n| n.as_u64()), Some(8080));
+    // Read part of it into a struct.
+    let server: Server = doc.get("server").ok_or("no server")?.deserialize()?;
+    assert_eq!((server.host.as_str(), server.port), ("localhost", 8080));
 
     // Edit it: everything else, comments included, stays byte for byte.
     doc.set_path("server.port", 9090)?;
-    doc.get_mut("tags")?.push("api")?;
-    assert_eq!(doc.to_string(), "server:\n  port: 9090  # public\ntags: [web, api]\n");
+    assert_eq!(
+        doc.to_string(),
+        "server:\n  host: localhost\n  port: 9090  # public\ntags: [web]\n"
+    );
     Ok(())
 }
 ```
+
+To read or write a whole file as your own types, without a `Document`, use
+`oneyaml::from_str` and `oneyaml::to_string`.
 
 ## Diagnostics
 
 An error says what went wrong, where, and how to fix it. `Display` is one
 line for logs; [`Error::render`](https://docs.rs/oneyaml/latest/oneyaml/struct.Error.html#method.render)
 prints a rustc-style snippet of your source with a stable `Y####` code,
-labels, help, the path to the value, and a suggested fix you can apply:
+labels, help, the path to the value and, for common mistakes, a suggested
+fix you can apply:
 
 ```rust
 use serde::Deserialize;
@@ -207,7 +213,8 @@ patches too. To change one value without a patch, the setters
 [`NodeMut::set`](https://docs.rs/oneyaml/latest/oneyaml/struct.NodeMut.html#method.set))
 write exactly the value you give and keep the old value's style: a
 block scalar stays a block scalar, quotes stay, and so does a tag that
-still fits.
+still fits. To choose the style yourself, use
+[`NodeMut::set_styled`](https://docs.rs/oneyaml/latest/oneyaml/struct.NodeMut.html#method.set_styled).
 
 Patches work on the YAML data model, so they differ from JSON Patch in a
 few places: `test` compares YAML values (`1` is not `1.0`), a pointer
@@ -330,6 +337,15 @@ and the guides in the repository cover the rest:
   (`"spec.containers[0].image"`) or `path!` values; the syntax, and how
   to quote a key that holds a `.`, are on
   [`IntoPath`](https://docs.rs/oneyaml/latest/oneyaml/trait.IntoPath.html).
+- **Choose the style and the place of what you write.** The edits on
+  [`NodeMut`](https://docs.rs/oneyaml/latest/oneyaml/struct.NodeMut.html#styles-and-positions)
+  that set, insert, push or replace a value have a `*_styled` twin: pass a
+  [`NodeStyle`](https://docs.rs/oneyaml/latest/oneyaml/enum.NodeStyle.html)
+  (quotes, `|` or `>` blocks, block or flow collections), or a
+  [`StyleRequest`](https://docs.rs/oneyaml/latest/oneyaml/struct.StyleRequest.html)
+  to style the nodes inside the value.
+  [`insert_entry_at`](https://docs.rs/oneyaml/latest/oneyaml/struct.NodeMut.html#method.insert_entry_at)
+  puts a new mapping entry at a position.
 - **Apply patches.**
   [`Document::apply_patch`](https://docs.rs/oneyaml/latest/oneyaml/struct.Document.html#method.apply_patch)
   and

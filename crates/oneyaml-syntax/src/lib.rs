@@ -12,8 +12,8 @@
 //!   input byte for byte, and its structural edits are checked so that an
 //!   edited tree always equals the parse of its own text.
 //!
-//! No `unsafe`, no panics on any input, no recursion on the input-driven
-//! path. MSRV: Rust 1.85.
+//! No `unsafe` code and no recursion on the input-driven path; a panic
+//! caused by input is treated as a security bug. MSRV: Rust 1.85.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

@@ -1,6 +1,6 @@
 # fuzz — coverage-guided fuzzing for oneyaml (unpublished)
 
-The evidence behind oneyaml's "no panics on any input" claim: ten
+The evidence behind oneyaml's goal of no panics on any input: ten
 libFuzzer targets covering parsing, raw-byte decoding, serde reads and
 writes, `Document` and `Stream` edits, comments, diagnostics rendering
 and the diagnostics cap, each checking oneyaml's invariants, not just the

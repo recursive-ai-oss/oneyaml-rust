@@ -54,8 +54,8 @@ two; after that the whole set runs in under a minute on a desktop machine.
 
 A few tests take seconds each: the corpus-wide differential and fuzz-replay
 tests, and the scaling tests that check an edit costs the same on a small
-and a huge document. They are marked `#[ignore = "slow: runs in CI"]` so the
-fast set skips them. Run only those with:
+and a huge document. They are marked `#[ignore]`, so the fast set
+skips them. Run only those with:
 
 ```sh
 cargo t1 -- --ignored          # the slow tests only (a few minutes)
@@ -67,10 +67,10 @@ machine. They count the steps the syntax tree takes (the `__internal-checks`
 feature of `oneyaml-syntax` turns the counters on), and assert that the count
 doesn't grow with the size of the input.
 
-CI runs the full set, slow tests included, both at `opt-level = 1` and
-unoptimized (the deep-nesting tests on small stacks are only conclusive in an
-unoptimized build). Before a pull request, `cargo t1` is enough; plain
-`cargo test --workspace` (unoptimized, slow tests skipped) works too.
+Before a pull request, `cargo t1` is enough; it is also what CI runs. Plain
+`cargo test --workspace` (unoptimized, slow tests skipped) works too, and the
+deep-nesting tests on small stacks are only conclusive in an unoptimized
+build.
 
 Other checks:
 
@@ -95,16 +95,21 @@ numbers in [docs/conformance.md](docs/conformance.md) come from the
 
 ## Lint and format
 
+The CI job on GitHub doesn't check formatting or lints, so please run these
+before you open a pull request, together with the
+[MSRV check](#minimum-supported-rust-version):
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p oneyaml -p oneyaml-core -p oneyaml-syntax
 ```
 
-CI also lints the published crates without the optional features the
-other workspace members turn on (the libraries alone, then with their
-tests and examples), lints the fuzz targets, and builds the docs with
-the features docs.rs uses:
+If your change touches optional features, the fuzz targets or the API docs,
+these also help. They lint the published crates without the optional features
+the other workspace members turn on (the libraries alone, then with their
+tests and examples), lint the fuzz targets, and build the docs with the
+features docs.rs uses:
 
 ```sh
 cargo clippy -p oneyaml-core -p oneyaml-syntax -p oneyaml -- -D warnings
@@ -119,23 +124,16 @@ The workspace lints forbid `unsafe` and deny `unwrap`, `expect`,
 ## Continuous integration
 
 Every pull request and every push to `main` runs
-[the CI workflow](.github/workflows/ci.yml) on GitHub Actions:
+[one job](.github/workflows/ci.yml) on GitHub Actions: the fast set
+(`cargo t1 --locked`) on Linux with stable Rust.
 
-- formatting, clippy and rustdoc, as in [Lint and format](#lint-and-format),
-  on a fixed Rust release, so a new compiler's lints arrive in a
-  deliberate change rather than in an unrelated pull request;
-- the [MSRV check](#minimum-supported-rust-version);
-- the tests of `bench`, `fuzz`, `oracles` and `test-suite` on stable at
-  `opt-level = 1` (they include the yaml-test-suite score, pinned case
-  by case);
-- the tests of `oneyaml`, `oneyaml-syntax` and `oneyaml-core` on stable,
-  unoptimized and with default features, as `cargo test -p <crate>`
-  runs them; then `oneyaml`'s unit tests, doc tests and feature tests
-  again with `--all-features`.
+The lints, the docs build, the MSRV check, the slow tests, and the tests on
+macOS and Windows run on the maintainers' own machines. Their results appear
+as commit statuses named `matrix/*`. Release commits get all of them; other
+commits may not, so don't wait for them on a pull request.
 
-The unoptimized tests also run on beta, on `main` and weekly. CI
-doesn't run the fuzzers or the instruction-count benchmarks: both need
-long runs, and the benchmarks need valgrind and a quiet machine (see
+The fuzzers and the instruction-count benchmarks are not part of CI: both
+need long runs, and the benchmarks need valgrind and a quiet machine (see
 [Reproduce the benchmarks](#reproduce-the-benchmarks-and-conformance-numbers)).
 
 ## Pull requests

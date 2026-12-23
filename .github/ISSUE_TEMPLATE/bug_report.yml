@@ -11,7 +11,7 @@ body:
     attributes:
       label: oneyaml version
       description: From `cargo tree -p oneyaml` (and `oneyaml-syntax` if you use it directly).
-      placeholder: "1.0.0"
+      placeholder: "1.x.y"
     validations:
       required: true
   - type: dropdown

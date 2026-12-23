@@ -61,10 +61,13 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("run: make # build\n").unwrap();
-    /// let mut run = doc.get_mut("run").unwrap();
-    /// run.set_styled("make\nmake test\n", NodeStyle::Folded).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("run: make # build\n")?;
+    /// let mut run = doc.get_mut("run")?;
+    /// run.set_styled("make\nmake test\n", NodeStyle::Folded)?;
     /// assert_eq!(doc.to_string(), "run: > # build\n  make\n\n  make test\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -86,11 +89,14 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("name: api\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.insert_styled("ports", [80, 443], NodeStyle::Flow).unwrap();
-    /// root.insert_styled("image", "nginx", NodeStyle::SingleQuoted).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("name: api\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.insert_styled("ports", [80, 443], NodeStyle::Flow)?;
+    /// root.insert_styled("image", "nginx", NodeStyle::SingleQuoted)?;
     /// assert_eq!(doc.to_string(), "name: api\nports: [80, 443]\nimage: 'nginx'\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -114,16 +120,22 @@ impl NodeMut<'_> {
     /// the value of an existing key where it stands, a key this mapping
     /// already has an entry for is refused with [`EditError::KeyExists`]
     /// and nothing changes, because the position asked for could not be
-    /// honoured. A key that is only merged in (`<<`) gets an
-    /// own, shadowing entry. To move an entry use [`NodeMut::move_entry`].
+    /// honoured. A key that is only merged in (`<<`) gets an own, shadowing
+    /// entry. To move an entry use [`NodeMut::move_entry`].
+    ///
+    /// Comments stay with their owners: the new entry goes above the comment
+    /// lines that belong to entry `index`.
     ///
     /// ```
     /// use oneyaml::Document;
     ///
-    /// let mut doc = Document::parse("name: api\nport: 80\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.insert_entry_at(1, "image", "nginx").unwrap();
-    /// assert_eq!(doc.to_string(), "name: api\nimage: nginx\nport: 80\n");
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("name: api\n# public\nport: 80\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.insert_entry_at(1, "image", "nginx")?;
+    /// assert_eq!(doc.to_string(), "name: api\nimage: nginx\n# public\nport: 80\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -146,10 +158,13 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("b: 2\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.insert_entry_at_styled(0, "a", "1", NodeStyle::DoubleQuoted).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("b: 2\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.insert_entry_at_styled(0, "a", "1", NodeStyle::DoubleQuoted)?;
     /// assert_eq!(doc.to_string(), "a: \"1\"\nb: 2\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -207,10 +222,13 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("- a\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.push_styled("b", NodeStyle::SingleQuoted).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("- a\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.push_styled("b", NodeStyle::SingleQuoted)?;
     /// assert_eq!(doc.to_string(), "- a\n- 'b'\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -231,10 +249,13 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("- b\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.insert_at_styled(0, [1, 2], NodeStyle::Flow).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("- b\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.insert_at_styled(0, [1, 2], NodeStyle::Flow)?;
     /// assert_eq!(doc.to_string(), "- [1, 2]\n- b\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
@@ -258,10 +279,13 @@ impl NodeMut<'_> {
     /// ```
     /// use oneyaml::{Document, NodeStyle};
     ///
-    /// let mut doc = Document::parse("- a\n- b\n").unwrap();
-    /// let mut root = doc.root_mut().unwrap();
-    /// root.replace_at_styled(1, "c\n", NodeStyle::Literal).unwrap();
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut doc = Document::parse("- a\n- b\n")?;
+    /// let mut root = doc.root_mut()?;
+    /// root.replace_at_styled(1, "c\n", NodeStyle::Literal)?;
     /// assert_eq!(doc.to_string(), "- a\n- |\n  c\n");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
