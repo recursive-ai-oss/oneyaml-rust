@@ -607,3 +607,16 @@ fn patches_count_what_they_indent() {
     let add = Patch::from_json(&add).unwrap();
     assert_eq!(patched(&mut stream, &add), 3);
 }
+
+/// The aliases inside what a node's aliases reach are not nodes of their own.
+#[test]
+fn a_node_read_is_refused_no_earlier_than_the_whole_read() {
+    let src = "a: &a [1, 1]\nb: &b [*a, *a]\nc: [*b]\n";
+    for nodes in 0..30 {
+        let limits = Limits::new().alias_budget(nodes);
+        let doc = oneyaml::Document::parse_with(src, &Settings::new().limits(limits)).unwrap();
+        let whole = doc.to_value().is_ok();
+        let node = doc.get_path(path!["c"]).unwrap().deserialize::<Value>();
+        assert!(!whole || node.is_ok(), "{nodes}");
+    }
+}

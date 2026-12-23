@@ -139,6 +139,8 @@ know:
 
 ### Fixed
 
+- A read of one node (`NodeRef::deserialize`) could be refused with `Y2004` a
+  few nodes before the whole document's read would be.
 - **`Compat::serde_yaml()` now gives a tagged scalar in a `Value` the kind
   `serde_yaml` gives it.** `!Square 2.0` holds the number 2.0, so converting
   the value to JSON gives `{"!Square":2.0}`, not `{"!Square":"2.0"}`.
