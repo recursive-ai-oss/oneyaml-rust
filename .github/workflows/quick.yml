@@ -1,0 +1,48 @@
+name: quick
+
+# The fast check for pushes to branches that ci.yml does not cover.
+on:
+  push:
+    branches-ignore: [main, 'ci-check/**', 'release/**']
+    paths-ignore: ['README.md', 'docs/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: "1"
+  # Line tables keep backtraces readable at a fraction of the size of full
+  # debug info, which keeps the build caches small.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # fmt, clippy and rustdoc run on a fixed release, so a new compiler's
+  # lints arrive in a deliberate change instead of failing unrelated pull
+  # requests. Raise it from time to time.
+  LINT_TOOLCHAIN: "1.99.0"
+  MSRV: "1.85"
+
+jobs:
+  quick:
+    name: test (stable, fast set)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Unit tests, doc tests and the quick integration tests of every crate; tests marked slow are skipped (see CONTRIBUTING.md).
+      - name: cargo t1
+        run: cargo t1 --locked
