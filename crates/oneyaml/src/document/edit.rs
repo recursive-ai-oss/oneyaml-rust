@@ -45,6 +45,7 @@ use super::render::{self, BlockStyle, Render, multiline, reindent};
 use super::style::NodeStyle;
 use super::view::KeyQuery;
 use super::{CommentId, Document, EditError, NodeId, NodeKind, NodeRef, ScalarStyle};
+use crate::construct::budget::Used;
 use crate::emit::scalar::Quote;
 use crate::error::Error;
 use crate::value::{Mapping, Value};
@@ -1092,6 +1093,8 @@ impl Document {
     pub(super) fn prepare(&mut self) -> Result<(), EditError> {
         if !self.tree().in_group() {
             *self.error_neighbour.get_mut() = false;
+            // Indentation a refused edit rendered is not counted.
+            self.indent.take();
         }
         if Arc::get_mut(&mut self.shared).is_none() {
             // A fork keeps every handle (the
@@ -1373,12 +1376,22 @@ impl Document {
 
     /// The indentation the edit in hand may write.
     pub(super) fn allowance(&self) -> Allowance {
-        let input = self.span().len();
+        let stream = self.shared_budget();
+        let input = stream.map_or_else(|| self.span().len(), |(_, p)| p.stream_bytes);
         let (budget, room, summed, shared) = match self.indent.patch {
             Some((budget, room, shared)) => (budget, room, true, shared),
-            None => match self.settings().get_limits().get_alias_byte_budget(input) {
-                Some(budget) => (budget, budget, false, false),
-                None => return Allowance::UNBOUNDED,
+            None => match (
+                self.settings().get_limits().get_alias_byte_budget(input),
+                stream,
+            ) {
+                // What one edit indents is counted for its document, so
+                // it must be known.
+                (Some(budget), Some((_, p))) => {
+                    let room = budget.saturating_sub(p.used.bytes);
+                    (budget, room, true, true)
+                }
+                (Some(budget), None) => (budget, budget, false, false),
+                (None, _) => return Allowance::UNBOUNDED,
             },
         };
         Allowance {
@@ -1604,6 +1617,9 @@ impl Document {
 
     /// Inserts `frag` as `put` says, keeping the index.
     pub(super) fn t_insert(&mut self, put: Put, frag: Fragment) -> Result<Inserted, EditError> {
+        if self.must_count() {
+            return self.group(false, |d| d.t_insert(put, frag), |_, _| Ok(()));
+        }
         let span = match put {
             Put::After(x) | Put::Before(x) | Put::LineAfter(x) | Put::Append(x) => {
                 self.tree().get(x).map_or(Span::empty(0), TreeNode::span)
@@ -1632,6 +1648,9 @@ impl Document {
         frag: Fragment,
         line: bool,
     ) -> Result<Inserted, EditError> {
+        if self.must_count() {
+            return self.group(false, |d| d.t_replace(a, b, frag, line), |_, _| Ok(()));
+        }
         let (plan, span) = {
             let t = self.tree();
             let na = t.get(a).map_err(|_| EditError::StaleNode)?;
@@ -1692,10 +1711,40 @@ impl Document {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.group(true, f, |_, _| Ok(()))
+    }
+
+    /// [`Document::atomic`], with `keep` run once every check of the
+    /// outermost group has passed: what it refuses is undone too, so a
+    /// charge made there is never left by an edit that did not happen.
+    pub(super) fn atomic_then<T, E: From<EditError>>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
+        keep: impl FnOnce(&Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
+        self.group(true, f, keep)
+    }
+
+    /// A single step that writes indentation a stream's budget must count:
+    /// run as a group of its own, so that a refused charge undoes it.
+    fn must_count(&self) -> bool {
+        !self.tree().in_group()
+            && self.indent.pending() > 0
+            && self.shared.shares(self.index).is_some()
+    }
+
+    /// `checks`: whether this is a whole edit, whose text is checked at the
+    /// end of its outermost group.
+    fn group<T, E: From<EditError>>(
+        &mut self,
+        checks: bool,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
+        keep: impl FnOnce(&Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
         // The outermost group checks the final space line's
         // reader once, at its end (never per step).
         let outer = !self.tree().in_group();
-        if outer {
+        if outer && checks {
             let before = self.tail_reader();
             self.tail = TailGuard {
                 before,
@@ -1711,18 +1760,25 @@ impl Document {
         match f(self) {
             Ok(v) => {
                 if outer {
-                    let neighbour = std::mem::take(self.error_neighbour.get_mut());
-                    let checked = self.check_tail().and_then(|()| {
-                        if neighbour && !self.errors_read_back() {
-                            Err(EditError::ReadOnly { at: Path::new() })
-                        } else {
-                            Ok(())
-                        }
-                    });
-                    self.tail = TailGuard::default();
-                    if let Err(e) = checked {
+                    let mut checked = Ok(());
+                    if checks {
+                        let neighbour = std::mem::take(self.error_neighbour.get_mut());
+                        checked = self.check_tail().and_then(|()| {
+                            if neighbour && !self.errors_read_back() {
+                                Err(EditError::ReadOnly { at: Path::new() })
+                            } else {
+                                Ok(())
+                            }
+                        });
+                        self.tail = TailGuard::default();
+                    }
+                    let kept = checked
+                        .map_err(E::from)
+                        .and_then(|()| self.count_indentation().map_err(E::from))
+                        .and_then(|()| keep(self, &v));
+                    if let Err(e) = kept {
                         self.rollback(txn)?;
-                        return Err(e.into());
+                        return Err(e);
                     }
                 }
                 let r = self.tree_mut()?.end_group(txn.mark);
@@ -1736,13 +1792,29 @@ impl Document {
             }
             Err(e) => {
                 if outer {
-                    self.tail = TailGuard::default();
-                    *self.error_neighbour.get_mut() = false;
+                    if checks {
+                        self.tail = TailGuard::default();
+                        *self.error_neighbour.get_mut() = false;
+                    }
+                    self.indent.take();
                 }
                 self.rollback(txn)?;
                 Err(e)
             }
         }
+    }
+
+    /// Counts the indentation a single edit wrote, for its document.
+    fn count_indentation(&mut self) -> Result<(), EditError> {
+        let spaces = self.indent.take();
+        if spaces == 0 {
+            return Ok(());
+        }
+        let used = Used {
+            nodes: 0,
+            bytes: spaces,
+        };
+        self.admit_edit(used).map_err(|e| EditError::rejected(&e))
     }
 
     /// The tail reader (see [`TailGuard`]): the scalar whose kept block

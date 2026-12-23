@@ -60,7 +60,7 @@ pub use api::{
     Deserializer, from_reader, from_reader_with, from_slice, from_slice_with, from_str,
     from_str_with, from_str_with_diagnostics,
 };
-pub(crate) use plan::{Unexpanded, check_unexpanded};
+pub(crate) use plan::check_unexpanded;
 pub use value::{from_value, from_value_with};
 
 /// What the target type asked for.

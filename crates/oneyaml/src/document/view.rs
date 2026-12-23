@@ -7,6 +7,7 @@
 //! alias), merge keys through an explicit stack.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use oneyaml_core::{Diagnostic, Path, Span};
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind};
@@ -15,7 +16,7 @@ use super::key::{self, AsKey, KeyArg};
 use super::lookup::KeyKind;
 use super::path_arg::{self, IntoPath};
 use super::{Document, EditError, NodeId};
-use crate::construct::budget::Sharing;
+use crate::construct::budget::{Prior, Sharing, Used};
 use crate::construct::scalar::{is_merge_key, resolve, scalar_value};
 use crate::construct::tree::yaml11_of;
 use crate::error::Error;
@@ -278,7 +279,21 @@ impl<'d> NodeRef<'d> {
     /// [`NodeRef::deserialize`] for an edit's or patch's own use, which is
     /// not counted against the budgets a stream shares.
     pub(super) fn deserialize_alone<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
-        self.read_after(None, true)
+        self.deserialize_alone_counting().map(|(v, _)| v)
+    }
+
+    /// [`NodeRef::deserialize_alone`], with the nodes its aliases expanded
+    /// to.
+    pub(super) fn deserialize_alone_counting<T: serde::de::DeserializeOwned>(
+        self,
+    ) -> Result<(T, usize), Error> {
+        let used = Cell::new(Used::default());
+        let sharing = Sharing {
+            prior: Prior::default(),
+            counted: &used,
+        };
+        let value = self.read_after(Some(sharing), true)?;
+        Ok((value, used.get().nodes))
     }
 
     fn read_after<T: serde::de::DeserializeOwned>(
@@ -303,7 +318,10 @@ impl<'d> NodeRef<'d> {
         // Where a stream shares the budget, it grows with the whole stream's
         // nodes.
         let shared = !alone && doc.settings().get_limits().get_alias_budgets_per_stream();
-        let reach_before = move || sharing.map_or_else(before, |s| (s.stream_nodes)());
+        let reach_before = move || match sharing {
+            Some(s) if s.prior.stream_nodes > 0 => s.prior.stream_nodes,
+            _ => before(),
+        };
         let source = || {
             crate::construct::tree::NodeSource::new(
                 tree,
@@ -393,7 +411,8 @@ impl<'d> NodeRef<'d> {
                 if is_node_event(n.kind()) {
                     if is_root {
                         own = own.saturating_add(1);
-                    } else {
+                    } else if n.kind() != SyntaxKind::Alias {
+                        // (What an alias expands to is met at its target.)
                         reached = reached.saturating_add(1);
                         let over =
                             |own: usize| limits.get_alias_budget(own).filter(|&b| reached > b);

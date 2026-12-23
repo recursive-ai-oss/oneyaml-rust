@@ -442,12 +442,6 @@ pub(crate) trait Source<'a> {
         budget::Prior::default()
     }
 
-    /// For such a source, the nodes of the whole stream. O(1) after the
-    /// first call on an edit state.
-    fn stream_nodes(&self) -> Option<usize> {
-        None
-    }
-
     /// What the read of the document that just ended counted.
     fn counted(&self, _used: budget::Used) {}
 

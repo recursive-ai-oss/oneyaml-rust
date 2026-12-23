@@ -35,7 +35,8 @@ indent what it writes by more than the alias byte budget is now refused.
   document's length and 64 MiB; with `Limits::untrusted()`, the larger of 2
   times and 8 MiB. This covers the values that edits, patches and merge patches
   write or copy, removed entries put back, and comment lines added with
-  `set_leading`. One edit has the whole budget; the operations of a patch share
+  `set_leading`. One edit has the whole budget (under 1.4.0's shared budgets,
+  what the other documents of the stream left of it); the operations of a patch share
   one, together with the bytes the patch copies.
 
   Past it the edit returns `Y2009` before the text is built, the document stays
@@ -120,12 +121,15 @@ know:
 
   This holds for the `Deserializer` iterator, for a `Stream`'s documents, and
   for `oneyaml_syntax::event::ExpansionBudget`. In a `Stream`, each document
-  counts the most that any one read or patch of it has counted, and the total
-  is the sum of those: reading a document again, or a clone of the stream,
-  adds nothing, and a document never read costs nothing. The budget there is
-  for the nodes and bytes of the whole parsed stream. Single edits are not
-  reads and keep a byte budget each. A file of one document is read as before
-  (the iterator now counts comments before its `---` towards its bytes).
+  counts the most that any one read, patch or edit of it has counted, and the
+  total is the sum of those: reading a document again, or a clone of the
+  stream, adds nothing, and a document never read or changed costs nothing.
+  Patches count the nodes and bytes they copy and the spaces they indent with;
+  single edits (`set`, `insert`, `set_leading` and the like) count the spaces
+  they indent with. The budgets there are for the nodes and bytes of the
+  stream as parsed: what a program writes into it does not raise them. A file
+  of one document is read as before (the iterator now counts comments before
+  its `---` towards its bytes).
 
   Some honest files are newly refused. For example, 1,000 documents that each
   use an alias of a five-entry mapping 10 times: 10,000 aliases, 110 nodes a

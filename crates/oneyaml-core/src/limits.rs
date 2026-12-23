@@ -36,9 +36,10 @@
 ///   `oneyaml::Deserializer` iterator and `ExpansionBudget` count everything
 ///   in order, against what they have read so far. A parsed `oneyaml::Stream`
 ///   has been given whole: each of its documents counts the most that any one
-///   read or patch of it has counted, and the total is the sum of those, so
-///   reading a document again adds nothing. Single edits are not reads: each
-///   keeps its own byte budget.
+///   read, patch or edit of it has counted, and the total is the sum of
+///   those, so reading a document again adds nothing. Its budgets are those
+///   of the stream as parsed, which nothing written into it raises. Patches
+///   count what they copy and indent, single edits what they indent.
 /// * **[`Limits::default()`]** and [`Limits::new()`]: each document has its
 ///   own budgets, so reading a whole stream expands at most the sum of its
 ///   documents' budgets. A program that keeps every document of a file it
@@ -236,6 +237,8 @@ impl Limits {
     /// short value written deep in a document can be many times its size.
     /// One edit has the whole budget, for a document of its length then; the
     /// operations of a patch share one budget, with the text the patch copies.
+    /// Where the documents of a stream share the budget, an edit or patch has
+    /// what the other documents have left of it, for the stream as parsed.
     /// Indentation of text that was already in the document and only moves
     /// with an edit is not counted, and nor is what serializing writes.
     ///

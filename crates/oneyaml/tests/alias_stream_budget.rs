@@ -374,70 +374,6 @@ fn the_changelog_examples() {
     assert_eq!(iterate(&src, &Settings::new()).0, 100);
 }
 
-/// A document that, past its own budget of 100,000 nodes, uses anchored
-/// lists as keys and then repeats one of those keys written out.
-fn duplicate_past_its_own_budget() -> String {
-    let big = list("1", 1_000);
-    let uses = "- {? *a : 1}\n".repeat(110);
-    format!("---\na: &a [{big}]\nm:\n{uses}- {{? *a : 1, ? [{big}] : 2}}\n")
-}
-
-/// Strict parsing reports what any read would: a later or earlier large
-/// document raises the budget of a read, and of the check with it.
-#[test]
-fn strict_parsing_agrees_with_reads_on_duplicate_keys() {
-    let keys = duplicate_past_its_own_budget();
-    let large = format!("---\n[{}]\n", list("1", 200_000));
-    for src in [large.clone() + &keys, keys.clone() + &large] {
-        let e = Stream::parse_with(src.as_str(), &untrusted()).unwrap_err();
-        assert_eq!(e.code(), code::DUPLICATE_KEY);
-        let stream = Stream::parse_recovering_with(src.as_str(), &untrusted());
-        let stream = stream.value();
-        assert!(stream.has_errors());
-    }
-    // Among small documents the read is refused at its own budget, and the
-    // check, which never copies more, reports nothing.
-    let small = "---\n[1]\n".to_owned();
-    for src in [small.clone() + &keys, keys.clone() + &small] {
-        let stream = Stream::parse_with(src.as_str(), &untrusted()).unwrap();
-        let refused: Vec<_> = (0..2)
-            .filter_map(|i| stream.document(i).unwrap().to_value().err())
-            .map(|e| e.code())
-            .collect();
-        assert_eq!(refused, [code::ALIAS_BUDGET_EXCEEDED]);
-    }
-    // An edit that shortens the large document keeps what was granted, for
-    // the check as for the reads.
-    let src = large + &keys.replace("? [", "? [2,");
-    let mut stream = Stream::parse_with(src, &untrusted()).unwrap();
-    stream.document(1).unwrap().to_value().unwrap();
-    let mut first = stream.document_mut(0).unwrap();
-    first.set_root(1).unwrap();
-    assert!(!stream.has_errors(), "{:?}", stream.diagnostics());
-    stream.document(1).unwrap().to_value().unwrap();
-}
-
-/// The same for bytes, which grow with the stream's text.
-#[test]
-fn strict_parsing_agrees_with_reads_on_duplicate_keys_by_bytes() {
-    let limits = Limits::untrusted().alias_byte_budget_ratio(2, 1_000);
-    let settings = Settings::new().limits(limits);
-    let long = "x".repeat(1_000);
-    let uses = "- {? *a : 1}\n".repeat(20);
-    let keys = format!("---\na: &a [{long}]\nm:\n{uses}- {{? *a : 1, ? [{long}] : 2}}\n");
-    let large = format!("---\n{}\n", "y".repeat(40_000));
-    let comment = format!("# {}\n", "y".repeat(40_000));
-    // The last: one document, whose read measures from the stream's start.
-    for src in [
-        large.clone() + &keys,
-        keys.clone() + &large,
-        comment + &keys,
-    ] {
-        let e = Stream::parse_with(src.as_str(), &settings).unwrap_err();
-        assert_eq!(e.code(), code::DUPLICATE_KEY);
-    }
-}
-
 #[test]
 fn node_reads_alone_use_up_the_total() {
     let stream = Stream::parse_with(many(200), &untrusted()).unwrap();
@@ -468,4 +404,206 @@ fn an_edits_own_read_is_its_documents() {
     let test = Patch::from_json(r#"[{"op": "test", "path": "/b", "value": 1}]"#).unwrap();
     let message = stream.apply_patch(3, &test).unwrap_err().to_string();
     assert!(message.contains("of the document)"), "{message}");
+}
+
+fn copy(from: &str, to: &str) -> Patch {
+    let op = format!(r#"[{{"op": "copy", "from": "{from}", "path": "{to}"}}]"#);
+    Patch::from_json(&op).unwrap()
+}
+
+/// Patches documents in turn, keeping what they wrote, until one is refused:
+/// how many were patched.
+fn patched(stream: &mut Stream, patch: &Patch) -> usize {
+    (0..stream.len())
+        .find(|&i| stream.apply_patch(i, patch).is_err())
+        .unwrap_or(stream.len())
+}
+
+/// What a patch writes out from aliases is nodes, counted like a read's.
+#[test]
+fn patches_count_the_nodes_they_write_from_aliases() {
+    let src = format!(
+        "---\na: &a [{}]\nb: [{}]\nd: {{e: *a}}\nf: 1\n",
+        list("1", 100),
+        list("*a", 20)
+    )
+    .repeat(200);
+    let settings = Settings::new().limits(Limits::untrusted().alias_budget(10_000));
+    for (from, each) in [
+        // Aliases in what is copied, an alias itself, and a place reached
+        // through one.
+        ("/b", 20 * 101),
+        ("/b/0", 101),
+        ("/d/e", 101),
+        ("/d", 101),
+    ] {
+        let mut stream = Stream::parse_with(src.as_str(), &settings).unwrap();
+        let docs = patched(&mut stream, &copy(from, "/c"));
+        assert_eq!(docs, 10_000 / each, "{from}");
+    }
+    // A plain value holds no nodes of an alias's.
+    let mut stream = Stream::parse_with(src.as_str(), &settings).unwrap();
+    assert_eq!(patched(&mut stream, &copy("/a", "/c")), 200);
+
+    let mut stream = Stream::parse_with(src.as_str(), &settings).unwrap();
+    let refusal = (0..)
+        .find_map(|i| stream.apply_patch(i, &copy("/b", "/c")).err())
+        .unwrap();
+    assert_eq!(refusal.kind(), PatchErrorKind::Limit);
+    let message = refusal.to_string();
+    assert!(message.contains("Limits::alias_budget"), "{message}");
+    assert!(message.contains("all documents of the stream"), "{message}");
+    // What patches counted, reads do not have.
+    let e = stream.document(100).unwrap().to_value().unwrap_err();
+    assert_eq!(e.code(), code::ALIAS_BUDGET_EXCEEDED);
+}
+
+/// The budgets are those of the stream as parsed: nothing a program writes
+/// into it raises them.
+#[test]
+fn what_a_program_writes_raises_no_budget() {
+    let stream_of = |limits: Limits, src: &str| {
+        Stream::parse_with(src, &Settings::new().limits(limits)).unwrap()
+    };
+    let grow = |stream: &mut Stream, value: &Value| {
+        let mut first = stream.document_mut(0).unwrap();
+        first.set_path(path!["z"], value).unwrap();
+    };
+    let fit = 100_000 / 1_020;
+
+    let src = format!("---\nz: 0\n{}", many(200));
+    let mut stream = stream_of(Limits::untrusted(), &src);
+    grow(&mut stream, &Value::from(vec![Value::from(1u32); 200_000]));
+    let read = (1..201).filter(|&i| stream.document(i).unwrap().to_value().is_ok());
+    assert_eq!(read.count(), fit);
+
+    // The bytes: 180,000 copied by each document, in a budget of the
+    // stream's size.
+    let src = format!(
+        "---\nz: 0\n{}",
+        format!("---\na: &a {}\nb: [*a, *a]\n", "x".repeat(90_000)).repeat(20)
+    );
+    let limits = Limits::untrusted().alias_byte_budget_ratio(1, 1 << 20);
+    let count = |stream: &Stream| {
+        (1..21)
+            .filter(|&i| stream.document(i).unwrap().to_value().is_ok())
+            .count()
+    };
+    let before = count(&stream_of(limits.clone(), &src));
+    let mut stream = stream_of(limits, &src);
+    grow(&mut stream, &Value::from("y".repeat(900_000)));
+    assert_eq!(count(&stream), before);
+    assert!(before < 20, "{before}");
+}
+
+/// A patch refused at the last check of the edit is not counted.
+#[test]
+fn a_refused_patch_counts_nothing() {
+    let src = "---\na: &a abcdefghij\nb: [*a, *a, *a]\n...\n---\nkp: |+\n  x\n\nz: 1\n ";
+    let limits = Limits::untrusted().alias_byte_budget(36);
+    let mut stream = Stream::parse_with(src, &Settings::new().limits(limits)).unwrap();
+    let e = stream.apply_patch(1, &copy("/kp", "/n2")).unwrap_err();
+    assert_eq!(e.kind(), PatchErrorKind::Edit, "{e}");
+    assert_eq!(stream.to_string(), src);
+    stream.document(0).unwrap().to_value().unwrap();
+}
+
+/// Documents whose `k.a` is indented 100 spaces.
+fn deep(docs: usize) -> String {
+    format!("---\nk:\n{}a: 1\n", " ".repeat(100)).repeat(docs)
+}
+
+/// The indentation single edits write is counted for their documents, the
+/// largest of each.
+#[test]
+fn single_edits_count_what_they_indent() {
+    let limits = Limits::untrusted().alias_byte_budget(10_000);
+    let settings = Settings::new().limits(limits);
+    let items = vec![1u32; 30];
+    let stream = Stream::parse_with(deep(20), &settings).unwrap();
+    let mut kept = Vec::new();
+    let refusals: Vec<_> = stream
+        .documents()
+        .filter_map(|mut d| {
+            let r = d.set_path(path!["k", "a"], &items).map(drop);
+            kept.push(d);
+            r.err()
+        })
+        .collect();
+    let fit = 20 - refusals.len();
+    assert!((2..5).contains(&fit), "{fit}");
+    let message = refusals[0].to_string();
+    assert!(message.contains("10000 bytes"), "{message}");
+
+    // Again, on the documents that were counted: it adds nothing.
+    for _ in 0..100 {
+        let mut again = stream.document(0).unwrap();
+        again.set_path(path!["k", "a"], &items).unwrap();
+    }
+    // A read, and a patch, find the total spent.
+    let mut patched = stream.document(19).unwrap();
+    let add = r#"[{"op": "add", "path": "/k/b", "value": [1,2,3,4,5,6,7,8,9,10,11,12]}]"#;
+    let e = patched
+        .apply_patch(&Patch::from_json(add).unwrap())
+        .unwrap_err();
+    assert_eq!(e.kind(), PatchErrorKind::Limit, "{e}");
+    // An edit that indents nothing is not held back.
+    patched.set_path(path!["k", "a"], 2).unwrap();
+
+    // Inserting, appending and replacing count too.
+    for edit in 0..3 {
+        let src = format!("---\nk:\n{}- 1\n", " ".repeat(3_000)).repeat(8);
+        let stream = Stream::parse_with(src, &settings).unwrap();
+        let accepted = stream
+            .documents()
+            .filter(|d| {
+                let mut d = d.clone();
+                let id = d.id_of(path!["k"]).unwrap();
+                let mut k = d.node_mut(id).unwrap();
+                let done = match edit {
+                    0 => k.push(&2).map(drop),
+                    1 => k.insert_at(0, &2).map(drop),
+                    _ => k.replace_at(0, &vec![1u32, 2]).map(drop),
+                };
+                done.is_ok()
+            })
+            .count();
+        assert_eq!(accepted, 3, "edit {edit}");
+    }
+
+    // Per document under the default settings.
+    let limits = Limits::new().alias_byte_budget(10_000);
+    let stream = Stream::parse_with(deep(20), &Settings::new().limits(limits)).unwrap();
+    for mut d in stream.documents() {
+        d.set_path(path!["k", "a"], &items).unwrap();
+    }
+}
+
+#[test]
+fn comment_lines_count_what_they_indent() {
+    let limits = Limits::untrusted().alias_byte_budget(1_000);
+    let stream = Stream::parse_with(deep(20), &Settings::new().limits(limits)).unwrap();
+    let accepted = stream
+        .documents()
+        .filter(|d| {
+            let mut d = d.clone();
+            let id = d.id_of(path!["k", "a"]).unwrap();
+            let mut a = d.node_mut(id).unwrap();
+            let done = a.set_leading(&["one", "two", "three"]).map(drop);
+            done.is_ok()
+        })
+        .count();
+    assert_eq!(accepted, 1_000 / 300);
+}
+
+/// So is what a patch indents.
+#[test]
+fn patches_count_what_they_indent() {
+    let limits = Limits::untrusted().alias_byte_budget(10_000);
+    let mut stream = Stream::parse_with(deep(20), &Settings::new().limits(limits)).unwrap();
+    // 30 lines at 100 spaces and more; the value is the patch's own.
+    let value = list("1", 30);
+    let add = format!(r#"[{{"op": "add", "path": "/k/b", "value": [{value}]}}]"#);
+    let add = Patch::from_json(&add).unwrap();
+    assert_eq!(patched(&mut stream, &add), 3);
 }

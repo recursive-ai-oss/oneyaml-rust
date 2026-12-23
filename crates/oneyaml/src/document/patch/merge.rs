@@ -4,6 +4,7 @@ use super::apply::{Run, insert_member, remove_node, replace_node};
 use super::locate::{find_member, merged_error};
 use super::textindex::Texts;
 use super::{PatchError, PatchErrorKind};
+use crate::construct::budget::Used;
 use crate::document::{Document, EditError, NodeId, NodeKind, NodeRef};
 use crate::value::{Mapping, Value};
 
@@ -173,11 +174,11 @@ fn push_token(out: &mut String, token: &str) {
 }
 
 /// Merges `patch` into `doc`. The caller makes the whole of it atomic.
-pub(super) fn apply_merge(doc: &mut Document, patch: &Value) -> Result<(), PatchError> {
+pub(super) fn apply_merge(doc: &mut Document, patch: &Value) -> Result<Used, PatchError> {
     check_shape(doc, patch)?;
     let mut run = Run::new(doc);
     apply_merge_in(doc, &mut run, patch)?;
-    run.admit(doc)
+    Ok(run.used())
 }
 
 /// [`apply_merge`] with the run given, so a test can look at what it counted.

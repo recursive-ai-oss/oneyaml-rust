@@ -441,10 +441,6 @@ impl<'a> Source<'a> for TreeSource<'a> {
         self.sharing.map_or_else(Prior::default, |s| s.prior)
     }
 
-    fn stream_nodes(&self) -> Option<usize> {
-        self.sharing.map(|s| (s.stream_nodes)())
-    }
-
     fn alone(&self) -> bool {
         self.alone
     }
@@ -613,10 +609,6 @@ impl<'a> Source<'a> for NodeSource<'a> {
 
     fn prior(&self) -> Prior {
         self.inner.prior()
-    }
-
-    fn stream_nodes(&self) -> Option<usize> {
-        self.inner.stream_nodes()
     }
 
     fn alone(&self) -> bool {

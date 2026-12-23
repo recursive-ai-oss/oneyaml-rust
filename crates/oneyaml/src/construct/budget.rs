@@ -38,7 +38,7 @@ use oneyaml_core::{Limits, Span, code};
 use crate::de::scalar::VariantMemo;
 use crate::error::Error;
 
-/// What one read or patch counts against the alias budgets: nodes produced by
+/// What one read, patch or edit counts against the alias budgets: nodes produced by
 /// expansion and bytes.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Used {
@@ -52,19 +52,16 @@ pub(crate) struct Used {
 pub(crate) struct Prior {
     /// What the other documents count.
     pub(crate) used: Used,
-    /// The bytes of the whole stream, which the byte budget grows with.
+    /// The nodes and bytes of the stream as parsed, which the budgets grow
+    /// with.
+    pub(crate) stream_nodes: usize,
     pub(crate) stream_bytes: usize,
 }
 
-/// What such a read is given, and where it reports.
+/// What such a read is given, and where it reports what it counted.
 #[derive(Clone, Copy)]
 pub(crate) struct Sharing<'a> {
     pub(crate) prior: Prior,
-    /// The nodes of the whole stream, which the node budget grows with:
-    /// asked only when a read passes the budget for its own nodes, so that
-    /// counting them costs nothing below it.
-    pub(crate) stream_nodes: &'a dyn Fn() -> usize,
-    /// What this read counted.
     pub(crate) counted: &'a Cell<Used>,
 }
 

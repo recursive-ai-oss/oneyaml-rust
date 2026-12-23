@@ -9,6 +9,7 @@
 //! not its source text (see [`Patch`]).
 
 use crate::Value;
+use crate::construct::budget::Used;
 use crate::document::{Document, NodeRef};
 
 mod apply;
@@ -637,8 +638,10 @@ impl Document {
     /// text it writes. The spaces that indent what any operation writes count
     /// against the same budget, once each. With limits derived from
     /// [`Limits::untrusted()`](crate::Limits::untrusted) the documents of a
-    /// stream share that budget, for the stream's length: each counts the
-    /// most one patch or read of it has, and the total is their sum. A `copy` charges the length of the text it reads, and a
+    /// stream share that budget, for the stream as parsed: each counts the
+    /// most one patch, edit or read of it has, and the total is their sum (the
+    /// nodes a patch writes out from aliases count against the node budget
+    /// likewise). A `copy` charges the length of the text it reads, and a
     /// `copy` or `move` that writes aliases out also charges the size of the
     /// written-out value beyond that text, estimated as the length of its
     /// strings plus a few bytes per other node, at the same weight. At the
@@ -717,10 +720,14 @@ impl Document {
         {
             // Nothing is written, so nothing needs undoing (and a document
             // that shares its tree is not copied).
-            return apply::apply_ops(self, patch.ops());
+            return apply::apply_ops(self, patch.ops()).map(drop);
         }
         self.prepare()?;
-        self.atomic(|d| apply::apply_ops(d, patch.ops()))
+        self.atomic_then(
+            |d| apply::apply_ops(d, patch.ops()),
+            |d, used| d.count_patch(*used),
+        )
+        .map(drop)
     }
 
     /// Applies an RFC 7396 merge patch to this document, all or nothing.
@@ -761,7 +768,17 @@ impl Document {
     /// As [`Document::apply_patch`]; the error names no operation.
     pub fn apply_merge_patch(&mut self, patch: &MergePatch) -> Result<(), PatchError> {
         self.prepare()?;
-        self.atomic(|d| merge::apply_merge(d, patch.value()))
+        self.atomic_then(
+            |d| merge::apply_merge(d, patch.value()),
+            |d, used| d.count_patch(*used),
+        )
+        .map(drop)
+    }
+
+    /// Counts what a patch copied, for its document.
+    fn count_patch(&self, used: Used) -> Result<(), PatchError> {
+        self.admit_edit(used)
+            .map_err(|e| PatchError::new(PatchErrorKind::Limit, e.to_string()))
     }
 
     /// The node a pointer names, for reading. Aliases are followed, on the

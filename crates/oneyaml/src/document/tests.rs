@@ -141,51 +141,6 @@ fn fills() -> usize {
     FILLS.with(std::cell::Cell::get)
 }
 
-thread_local! {
-    /// Nodes counted for a shared node budget on this thread.
-    static NODES_COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-pub(super) fn count_nodes_counted(n: usize) {
-    NODES_COUNTED.with(|c| c.set(c.get().saturating_add(n)));
-}
-
-/// Edits, reads and patches of a shared stream count its nodes only past the
-/// floor, and then only those of the documents edited.
-#[test]
-fn a_shared_budget_counts_only_what_changed() {
-    let counted = || NODES_COUNTED.with(std::cell::Cell::get);
-    let limits = crate::Limits::untrusted().alias_budget_ratio(2, 1_000);
-    let settings = crate::Settings::new().limits(limits);
-    let patch = crate::Patch::from_json(r#"[{"op":"replace","path":"/a","value":4}]"#).unwrap();
-    let work = |docs: usize, aliases: usize| {
-        let doc = format!(
-            "---\na: 1\nb: &b [{}]\nc: [{}]\n",
-            vec!["1"; 100].join(","),
-            vec!["*b"; aliases].join(",")
-        );
-        let mut stream = crate::Stream::parse_with(doc.repeat(docs), &settings).unwrap();
-        let before = counted();
-        for i in 0..docs {
-            stream.apply_patch(i, &patch).unwrap();
-            let mut d = stream.document_mut(i).unwrap();
-            d.set_path("a", 3).unwrap();
-            d.to_value().unwrap();
-        }
-        counted() - before
-    };
-    // No alias: nothing is counted, however large the stream.
-    assert_eq!(work(100, 0), 0);
-    // 1 alias of 100 nodes a document: past the floor of 1,000 in all,
-    // within twice the stream's nodes. Each document is counted once at
-    // first, then once more for each time it was edited.
-    // A document has about 215 nodes.
-    let one = work(50, 1);
-    let two = work(100, 1);
-    assert!(one > 0 && one < 3 * 50 * 215, "{one}");
-    assert!(two < 3 * 100 * 215, "{one} {two}");
-}
-
 /// Counts one per-document read (see `DOC_READS`).
 pub(super) fn count_doc_read() {
     DOC_READS.with(|c| c.set(c.get().saturating_add(1)));

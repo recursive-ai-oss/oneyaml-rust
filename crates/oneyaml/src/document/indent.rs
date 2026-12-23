@@ -4,7 +4,8 @@
 //! at, so a short value can write many times its size. The renderer counts
 //! those spaces before it builds the text, and refuses them past
 //! `Limits::alias_byte_budget`. One edit has the whole budget; the steps of
-//! a patch share it with the text the patch copies.
+//! a patch share it with the text the patch copies. Where the documents of a
+//! stream share the budget, either has what the others left of it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -44,16 +45,18 @@ impl Allowance {
 pub(super) struct Meter {
     /// The budget of the running patch and what is left of it.
     pub(super) patch: Option<(usize, usize, bool)>,
-    /// What the latest rendering wrote, during a patch. (Atomic only so
+    /// What the latest rendering wrote. (Atomic only so
     /// that a shared document stays `Sync`.)
     written: AtomicUsize,
 }
 
 impl Meter {
     pub(super) fn note(&self, bytes: usize) {
-        if self.patch.is_some() {
-            self.written.store(bytes, Ordering::Relaxed);
-        }
+        self.written.store(bytes, Ordering::Relaxed);
+    }
+
+    pub(super) fn pending(&self) -> usize {
+        self.written.load(Ordering::Relaxed)
     }
 
     pub(super) fn take(&mut self) -> usize {
