@@ -40,7 +40,7 @@ use super::comments as cm;
 use super::key::{self, AsKey, KeyArg};
 use super::path_arg::{self, IntoPath};
 use super::place::{self, Coll, SlotKind};
-use super::render::{BlockStyle, Render, multiline, reindent};
+use super::render::{self, BlockStyle, Render, multiline, reindent};
 use super::style::NodeStyle;
 use super::view::KeyQuery;
 use super::{CommentId, Document, EditError, NodeId, NodeKind, NodeRef, ScalarStyle};
@@ -93,7 +93,7 @@ pub(super) fn map_tree(e: TreeEditError, span: Span) -> EditError {
         TreeEditError::ReadOnly { .. } => EditError::ReadOnly { at },
         TreeEditError::TagContext => EditError::Unsupported {
             at,
-            reason: "a tag written into a document with %TAG directives",
+            reason: "a tag with a handle moved into a document with %TAG directives",
         },
         TreeEditError::Capacity => EditError::Rejected {
             diagnostic: Box::new(Diagnostic::error(
@@ -150,6 +150,37 @@ fn unsupported(reason: &'static str) -> EditError {
     EditError::Unsupported {
         at: Path::new(),
         reason,
+    }
+}
+
+/// The least bytes `r` takes written in a block collection at column `col`,
+/// its value's lines moved to column `target`: the text as re-indented, and
+/// the comment lines, each moved as far as the entry or written at `col`.
+fn moved_len(r: &Removed, col: usize, target: usize) -> usize {
+    r.lead
+        .iter()
+        .chain(&r.tail)
+        .map(|l| {
+            let t = l.trim_start_matches(' ');
+            if t.trim().is_empty() {
+                return 0;
+            }
+            let indent = l.len().saturating_sub(t.len());
+            let moved = moved_col(indent, r.entry_col, col);
+            t.len().saturating_add(moved.min(col))
+        })
+        .fold(
+            render::reindented_len(&r.text, r.col, target),
+            usize::saturating_add,
+        )
+}
+
+/// Column `c` moved as far as column `from` moves to `to`.
+fn moved_col(c: usize, from: usize, to: usize) -> usize {
+    if to >= from {
+        c.saturating_add(to.saturating_sub(from))
+    } else {
+        c.saturating_sub(from.saturating_sub(to))
     }
 }
 
@@ -1340,7 +1371,10 @@ impl Document {
             Some(c) if layout => place::infer(c, settings.get_emit()),
             _ => settings.get_emit().clone(),
         };
-        let r = Render::new(settings, &emit, self.nl())?.with_styles(self.styles.clone());
+        let at = context.map_or(Span::empty(0), TreeNode::span);
+        let r = Render::new(settings, &emit, self.nl())?
+            .with_styles(self.styles.clone())
+            .at(at);
         // New text follows the document's own schema: a string is quoted
         // when the document would read it as another type, not whenever
         // some other YAML reader might (`yes` is a string in YAML 1.2). A
@@ -3339,6 +3373,13 @@ impl Document {
         let render = self.render(Some(coll), flat, layout)?;
         let render = render.with_quotes(key_quote, value_quote);
         let flow = kind.is_flow();
+        // A block insertion only adds lines: the text there now is in the
+        // tree with the new lines, whatever it rewrites afterwards.
+        let render = if flow {
+            render
+        } else {
+            render.beside(self.tree().root().span().len())
+        };
         let key_text = |k: &str| render.key(k, flow);
         Ok(match (payload, kind.is_map()) {
             (Payload::Value(v), true) => {
@@ -3496,6 +3537,15 @@ impl Document {
                         )
                     }
                 } else {
+                    if !flow {
+                        // (A sequence item with its own separator keeps
+                        // its value as far from the dash as it was.)
+                        let at = match r.head {
+                            Some(_) if !is_map && !r.flow => moved_col(r.col, r.entry_col, col),
+                            _ => target,
+                        };
+                        render.check_size(moved_len(r, col, at))?;
+                    }
                     reindent(&r.text, r.col, target).ok_or_else(|| {
                         unsupported("the removed text cannot be re-indented there")
                     })?

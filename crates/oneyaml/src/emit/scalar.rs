@@ -153,6 +153,8 @@ pub(crate) struct Rules {
     key_quote: Option<Quote>,
     /// The same for a new string value.
     value_quote: Option<Quote>,
+    /// The most bytes of output wanted; writing stops soon after.
+    max_output: usize,
 }
 
 impl Rules {
@@ -228,6 +230,7 @@ impl Rules {
             key_floor: false,
             key_quote: None,
             value_quote: None,
+            max_output: usize::MAX,
         })
     }
 
@@ -285,6 +288,19 @@ impl Rules {
             None,
         )
         .with_help("raise Limits::max_scalar_len, or write a shorter tag")
+    }
+
+    /// These rules for text that is of no use beyond `bytes`: writing stops
+    /// soon after the output is longer, leaving it cut short (and longer
+    /// than `bytes`, which is how the caller knows).
+    pub(crate) fn with_max_output(mut self, bytes: usize) -> Self {
+        self.max_output = bytes;
+        self
+    }
+
+    /// The bound given to [`Rules::with_max_output`].
+    pub(crate) fn max_output(&self) -> usize {
+        self.max_output
     }
 
     /// Spaces per indentation level.
@@ -705,6 +721,11 @@ impl Rules {
             if !line.is_empty() {
                 push_spaces(out, block.content);
                 out.push_str(line);
+            }
+            // Every line repeats the indentation, so one long string can
+            // pass the bound by itself.
+            if out.len() > self.max_output {
+                break;
             }
         }
     }

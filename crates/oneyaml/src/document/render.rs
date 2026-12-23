@@ -21,9 +21,12 @@
 //! own break, and re-indenting treats CR, LF and CRLF alike (YAML 1.2.2
 //! section 5.4 `b-break`), keeping each break as written.
 
-use oneyaml_core::{Emit, Limits, QuoteStyle, Settings, code};
+use std::cell::Cell;
+
+use oneyaml_core::{Emit, Limits, QuoteStyle, Settings, Span, code};
 use oneyaml_syntax::event::Chomping;
 
+use super::edit::too_large;
 use super::style::{Hints, Styles};
 use super::{EditError, NodeStyle, ScalarStyle};
 use crate::emit::scalar::{self, BlockIndent, Quote, Rules, Style};
@@ -42,7 +45,13 @@ pub(super) struct Render {
     one_line: bool,
     /// The styles the caller asked for.
     styles: Option<Styles>,
+    /// What a refusal for size points at.
+    at: Span,
 }
+
+/// How far rendered text may pass `Limits::max_document_size` before it is
+/// given up: a little of it (a stand-in key, brackets) is not inserted.
+const SIZE_SLACK: usize = 1024;
 
 /// How the block scalar being replaced is written: what a new block scalar
 /// in its place keeps.
@@ -88,14 +97,48 @@ impl Render {
     ) -> Result<Self, EditError> {
         output_rules(settings).map_err(|e| EditError::rejected(&e))?;
         let rules = Rules::new(emit, settings).map_err(|e| EditError::rejected(&e))?;
+        let limits = settings.get_limits().clone();
+        let max = limits.get_max_document_size().saturating_add(SIZE_SLACK);
         Ok(Self {
-            rules,
-            limits: settings.get_limits().clone(),
+            rules: rules.with_max_output(max),
+            limits,
             double: emit.get_quote_style() == QuoteStyle::Double,
             nl,
             one_line: false,
             styles: None,
+            at: Span::empty(0),
         })
+    }
+
+    /// The renderer whose size refusals point at `at`.
+    pub(super) fn at(mut self, at: Span) -> Self {
+        self.at = at;
+        self
+    }
+
+    /// The renderer of new content that goes in beside `kept` bytes of text
+    /// which stay: only the rest of the size limit is left for it.
+    pub(super) fn beside(mut self, kept: usize) -> Self {
+        let room = self.rules.max_output().saturating_sub(kept);
+        self.rules = self.rules.with_max_output(room.max(SIZE_SLACK));
+        self
+    }
+
+    /// Refuses text of `len` bytes if no document within the size limit can
+    /// hold it. Block indentation repeats on every line, so a small value can
+    /// write a text many times its size: it is given up as soon as it is
+    /// too long, never built in full and then refused.
+    pub(super) fn check_size(&self, len: usize) -> Result<(), EditError> {
+        if len > self.rules.max_output() {
+            return Err(too_large(self.at));
+        }
+        Ok(())
+    }
+
+    /// [`shift`], refused before it is built if it would be too long.
+    fn shift(&self, text: &str, by: usize) -> Result<String, EditError> {
+        self.check_size(shifted_len(text, by))?;
+        Ok(shift(text, by))
     }
 
     /// The renderer for a string that replaces a node: plain unless the
@@ -135,9 +178,16 @@ impl Render {
 
     /// The text of the block-context node `v` where its requested style
     /// differs from what the emitter writes by itself.
-    fn styled_text(&self, hints: &Hints<'_, '_>, v: &Value, block: BlockIndent) -> Option<String> {
-        let style = hints.get(v)?;
-        match (v, style.scalar()) {
+    fn styled_text(
+        &self,
+        hints: &Hints<'_, '_>,
+        v: &Value,
+        block: BlockIndent,
+    ) -> Result<Option<String>, EditError> {
+        let Some(style) = hints.get(v) else {
+            return Ok(None);
+        };
+        Ok(match (v, style.scalar()) {
             (Value::String(s), Some(want)) => {
                 // The one-line fallback writes no block scalars.
                 let block = (!self.one_line).then_some(block);
@@ -146,13 +196,15 @@ impl Render {
                 Some(out)
             }
             (Value::Sequence(s), None) if style == NodeStyle::Flow && !s.is_empty() => {
-                self.flow_with(v, Some(hints)).ok()
+                // (A refusal, for size above all, is never a reason to
+                // write the node in another style.)
+                Some(self.flow_with(v, Some(hints))?)
             }
             (Value::Mapping(m), None) if style == NodeStyle::Flow && !m.is_empty() => {
-                self.flow_with(v, Some(hints)).ok()
+                Some(self.flow_with(v, Some(hints))?)
             }
             _ => None,
-        }
+        })
     }
 
     /// Whether a scalar written `current` already is what asking for `want`
@@ -207,7 +259,15 @@ impl Render {
     fn emit_root(&self, v: &Value, target: &Value) -> Result<String, EditError> {
         let mut out = String::new();
         let hints = self.hints(target);
-        let styled = |v: &Value, block| hints.as_ref().and_then(|h| self.styled_text(h, v, block));
+        // The emitter takes text or nothing: a refusal is kept for after.
+        let refused = Cell::new(None);
+        let styled = |v: &Value, block| {
+            let text = self.styled_text(hints.as_ref()?, v, block);
+            text.unwrap_or_else(|e| {
+                refused.set(Some(e));
+                None
+            })
+        };
         emit_document_styled(
             &mut out,
             v,
@@ -217,6 +277,10 @@ impl Render {
             hints.is_some().then_some(&styled),
         )
         .map_err(|e| EditError::rejected(&e))?;
+        if let Some(e) = refused.take() {
+            return Err(e);
+        }
+        self.check_size(out.len())?;
         // Fuzz finding E7: popping that break wrote
         // `"x\n\n"` as `|+⏎  x⏎`, which reads `"x\n"`. The emitter writes
         // an empty last line only for a keep scalar's trailing breaks.
@@ -227,6 +291,7 @@ impl Render {
             // The emitter writes LF; every LF it writes is a line break
             // (an escaped one is written `\n`, two characters).
             out = out.replace('\n', self.nl);
+            self.check_size(out.len())?;
         }
         Ok(out)
     }
@@ -242,7 +307,7 @@ impl Render {
         let root = Value::Mapping(m);
         let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix("x:").ok_or(EditError::Internal)?;
-        Ok(shift(rest, col))
+        self.shift(rest, col)
     }
 
     /// The text after `-` for an item whose `-` is at `col`.
@@ -253,7 +318,7 @@ impl Render {
         let root = Value::Sequence(vec![v.clone()].into());
         let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix('-').ok_or(EditError::Internal)?;
-        Ok(shift(rest, col))
+        self.shift(rest, col)
     }
 
     /// A block mapping entry `key: value` at `col` (first line unindented).
@@ -264,7 +329,7 @@ impl Render {
         let mut m = Mapping::new();
         m.insert(key.clone(), v.clone());
         let root = Value::Mapping(m);
-        Ok(shift(&self.emit_root(&root, only_value(&root)?)?, col))
+        self.shift(&self.emit_root(&root, only_value(&root)?)?, col)
     }
 
     /// A block sequence item `- value` at `col` (first line unindented).
@@ -274,12 +339,12 @@ impl Render {
         }
         let root = Value::Sequence(vec![v.clone()].into());
         let text = self.emit_root(&root, only_value(&root)?)?;
-        Ok(shift(&text, col))
+        self.shift(&text, col)
     }
 
     /// `v` on its own line at `col` (first line unindented).
     pub(super) fn own(&self, v: &Value, col: usize) -> Result<String, EditError> {
-        Ok(shift(&self.root(v)?, col))
+        self.shift(&self.root(v)?, col)
     }
 
     /// A flow mapping entry `key: value`.
@@ -434,6 +499,7 @@ impl Render {
         let mut out = String::new();
         let mut stack = vec![Task::Node(v)];
         while let Some(t) = stack.pop() {
+            self.check_size(out.len())?;
             match t {
                 Task::Text(s) => out.push_str(s),
                 Task::Node(v) => self.flow_node(&mut out, v, hints, &mut stack)?,
@@ -478,6 +544,7 @@ impl Render {
                 },
             }
         }
+        self.check_size(out.len())?;
         Ok(out)
     }
 
@@ -607,28 +674,55 @@ pub(super) fn multiline(v: &Value) -> bool {
 }
 
 /// The lines of `text` with the break that ends each (`""` for the last):
-/// CR, LF and CRLF alike (section 5.4 `b-break`).
-fn lines(text: &str) -> Vec<(&str, &str)> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    loop {
-        match rest.find(['\n', '\r']) {
-            None => {
-                out.push((rest, ""));
-                return out;
-            }
-            Some(i) => {
-                let len = if rest.get(i..).is_some_and(|t| t.starts_with("\r\n")) {
-                    2
-                } else {
-                    1
-                };
-                let end = i.saturating_add(len);
-                out.push((rest.get(..i).unwrap_or(""), rest.get(i..end).unwrap_or("")));
-                rest = rest.get(end..).unwrap_or("");
-            }
-        }
+/// CR, LF and CRLF alike (section 5.4 `b-break`). An iterator: a list of
+/// short lines would take several times the memory of the text.
+fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let Some(i) = text.find(['\n', '\r']) else {
+            rest = None;
+            return Some((text, ""));
+        };
+        let len = if text.get(i..).is_some_and(|t| t.starts_with("\r\n")) {
+            2
+        } else {
+            1
+        };
+        let end = i.saturating_add(len);
+        rest = Some(text.get(end..).unwrap_or(""));
+        Some((text.get(..i).unwrap_or(""), text.get(i..end).unwrap_or("")))
+    })
+}
+
+/// The length of [`shift`]`(text, by)`.
+pub(super) fn shifted_len(text: &str, by: usize) -> usize {
+    let shifted = lines(text).skip(1).filter(|(l, _)| !l.is_empty()).count();
+    text.len().saturating_add(shifted.saturating_mul(by))
+}
+
+/// The length of [`reindent`]`(text, from, to)`, where it has a result.
+pub(super) fn reindented_len(text: &str, from: usize, to: usize) -> usize {
+    if from <= to {
+        return shifted_len(text, to.saturating_sub(from));
     }
+    let by = from.saturating_sub(to);
+    lines(text)
+        .enumerate()
+        .map(|(i, (line, brk))| {
+            let t = line.trim_start_matches(' ');
+            let len = if i == 0 {
+                line.len()
+            } else if line.len().saturating_sub(t.len()) >= by {
+                line.len().saturating_sub(by)
+            } else if t.is_empty() {
+                0
+            } else {
+                t.len().saturating_add(to)
+            };
+            len.saturating_add(brk.len())
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// Shifts every non-empty line after the first right by `by` spaces.
@@ -637,7 +731,7 @@ pub(super) fn shift(text: &str, by: usize) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
-    for (i, (line, brk)) in lines(text).into_iter().enumerate() {
+    for (i, (line, brk)) in lines(text).enumerate() {
         if i > 0 && !line.is_empty() {
             out.extend(std::iter::repeat_n(' ', by));
         }
@@ -657,7 +751,7 @@ pub(super) fn reindent(text: &str, from: usize, to: usize) -> Option<String> {
     }
     let by = from.saturating_sub(to);
     let mut out = String::with_capacity(text.len());
-    for (i, (line, brk)) in lines(text).into_iter().enumerate() {
+    for (i, (line, brk)) in lines(text).enumerate() {
         if i == 0 {
             out.push_str(line);
             out.push_str(brk);

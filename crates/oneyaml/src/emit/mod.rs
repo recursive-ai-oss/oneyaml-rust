@@ -382,6 +382,11 @@ impl<'a> Emitter<'_, '_> {
             stack.push(Task::Node(root, slot));
         }
         while let Some(task) = stack.pop() {
+            // Cut short: the caller sees an output longer than it wants.
+            if self.out.len() > self.rules.max_output() {
+                stack.clear();
+                break;
+            }
             match task {
                 Task::Node(v, slot) => self.node(v, slot, stack)?,
                 Task::Seq(mut it, col) => {
