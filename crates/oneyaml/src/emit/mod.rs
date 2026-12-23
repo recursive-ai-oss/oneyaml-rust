@@ -338,6 +338,34 @@ pub(crate) fn write_plain_scalar(out: &mut String, rules: &Rules, v: &Value) -> 
     Ok(())
 }
 
+/// A running count of the spaces that start lines of the output.
+#[derive(Default)]
+struct Indented {
+    /// How far the output has been read.
+    at: usize,
+    line_start: bool,
+    spaces: usize,
+}
+
+impl Indented {
+    /// Whether more than `max` spaces start lines of `out`. Nothing is read
+    /// while `out` is no longer than that.
+    fn over(&mut self, out: &str, max: usize) -> bool {
+        if out.len() <= max {
+            return false;
+        }
+        for b in out.as_bytes().get(self.at..).unwrap_or_default() {
+            match b {
+                b'\n' => self.line_start = true,
+                b' ' if self.line_start => self.spaces = self.spaces.saturating_add(1),
+                _ => self.line_start = false,
+            }
+        }
+        self.at = out.len();
+        self.spaces > max
+    }
+}
+
 /// Writes nodes into `out` under `rules`: the `Value` walk ([`Emitter::run`])
 /// and the primitives the streaming serializer shares with it.
 pub(crate) struct Emitter<'o, 'r> {
@@ -381,9 +409,12 @@ impl<'a> Emitter<'_, '_> {
         } else {
             stack.push(Task::Node(root, slot));
         }
+        let mut indented = Indented::default();
         while let Some(task) = stack.pop() {
-            // Cut short: the caller sees an output longer than it wants.
-            if self.out.len() > self.rules.max_output() {
+            // Cut short: the caller sees an output past what it wants.
+            if self.out.len() > self.rules.max_output()
+                || indented.over(self.out, self.rules.max_indent())
+            {
                 stack.clear();
                 break;
             }

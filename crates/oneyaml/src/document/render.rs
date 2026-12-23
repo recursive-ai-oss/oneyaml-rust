@@ -27,6 +27,7 @@ use oneyaml_core::{Emit, Limits, QuoteStyle, Settings, Span, code};
 use oneyaml_syntax::event::Chomping;
 
 use super::edit::too_large;
+use super::indent::{self, Allowance, Meter, indentation};
 use super::style::{Hints, Styles};
 use super::{EditError, NodeStyle, ScalarStyle};
 use crate::emit::scalar::{self, BlockIndent, Quote, Rules, Style};
@@ -35,7 +36,7 @@ use crate::value::{Mapping, MappingIter, Value};
 
 /// The output rules for one edit: the document's settings, with the
 /// indentation and sequence placement inferred from the context.
-pub(super) struct Render {
+pub(super) struct Render<'m> {
     rules: Rules,
     limits: Limits,
     double: bool,
@@ -47,6 +48,10 @@ pub(super) struct Render {
     styles: Option<Styles>,
     /// What a refusal for size points at.
     at: Span,
+    /// The indentation it may write.
+    allowance: Allowance,
+    /// The indentation of the text last written, when it is summed.
+    written: Option<&'m Meter>,
 }
 
 /// How far rendered text may pass `Limits::max_document_size` before it is
@@ -87,7 +92,7 @@ fn unrepresentable(what: &str) -> EditError {
 /// Longest implicit key (YAML 1.2.2 §7.4.2).
 const MAX_IMPLICIT_KEY: usize = 1024;
 
-impl Render {
+impl<'m> Render<'m> {
     /// `emit` is the inferred layout; `settings` are checked for
     /// output (`Y1012`, `Y1017`) as the serializer checks them.
     pub(super) fn new(
@@ -107,7 +112,43 @@ impl Render {
             one_line: false,
             styles: None,
             at: Span::empty(0),
+            allowance: Allowance::UNBOUNDED,
+            written: None,
         })
+    }
+
+    /// The renderer of an edit that may indent as `allowance` says, noting
+    /// what it wrote in `meter`.
+    pub(super) fn budgeted(mut self, allowance: Allowance, meter: &'m Meter) -> Self {
+        self.rules = self.rules.with_max_indent(allowance.room);
+        self.allowance = allowance;
+        self.written = Some(meter);
+        self
+    }
+
+    /// Takes `spaces` of indentation from the allowance, refused if they do
+    /// not fit. The count replaces that of an earlier text, which this one is
+    /// written instead of.
+    pub(super) fn claim(&self, spaces: usize) -> Result<(), EditError> {
+        if spaces > self.allowance.room {
+            return Err(indent::refuse(self.allowance, self.at));
+        }
+        if let Some(meter) = self.written {
+            meter.note(spaces);
+        }
+        Ok(())
+    }
+
+    /// Claims the indentation of `text` with its lines after the first moved
+    /// `by` to the right, and `first` for its first line.
+    fn charge(&self, text: &str, by: usize, first: usize) -> Result<(), EditError> {
+        // Not worth counting when no text of this length could pass.
+        let most = text.len().saturating_mul(by.saturating_add(1));
+        if !self.allowance.summed && most.saturating_add(first) <= self.allowance.room {
+            return Ok(());
+        }
+        let spaces = indentation(text, |n| n.saturating_add(by));
+        self.claim(spaces.saturating_add(first))
     }
 
     /// The renderer whose size refusals point at `at`.
@@ -135,8 +176,11 @@ impl Render {
         Ok(())
     }
 
-    /// [`shift`], refused before it is built if it would be too long.
-    fn shift(&self, text: &str, by: usize) -> Result<String, EditError> {
+    /// [`shift`], refused before it is built if it would be too long or
+    /// indented too far. `first` is the column the first line goes at, when
+    /// the caller indents it.
+    fn shift(&self, text: &str, by: usize, first: usize) -> Result<String, EditError> {
+        self.charge(text, by, first)?;
         self.check_size(shifted_len(text, by))?;
         Ok(shift(text, by))
     }
@@ -281,6 +325,7 @@ impl Render {
             return Err(e);
         }
         self.check_size(out.len())?;
+        self.charge(&out, 0, 0)?;
         // Fuzz finding E7: popping that break wrote
         // `"x\n\n"` as `|+⏎  x⏎`, which reads `"x\n"`. The emitter writes
         // an empty last line only for a keep scalar's trailing breaks.
@@ -307,7 +352,7 @@ impl Render {
         let root = Value::Mapping(m);
         let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix("x:").ok_or(EditError::Internal)?;
-        self.shift(rest, col)
+        self.shift(rest, col, 0)
     }
 
     /// The text after `-` for an item whose `-` is at `col`.
@@ -318,33 +363,39 @@ impl Render {
         let root = Value::Sequence(vec![v.clone()].into());
         let text = self.emit_root(&root, only_value(&root)?)?;
         let rest = text.strip_prefix('-').ok_or(EditError::Internal)?;
-        self.shift(rest, col)
+        self.shift(rest, col, 0)
     }
 
     /// A block mapping entry `key: value` at `col` (first line unindented).
     pub(super) fn entry(&self, key: &Value, v: &Value, col: usize) -> Result<String, EditError> {
         if self.flat(key) || self.flat(v) {
+            self.claim(col)?;
             return self.flow_entry(key, v);
         }
         let mut m = Mapping::new();
         m.insert(key.clone(), v.clone());
         let root = Value::Mapping(m);
-        self.shift(&self.emit_root(&root, only_value(&root)?)?, col)
+        self.shift(&self.emit_root(&root, only_value(&root)?)?, col, col)
     }
 
     /// A block sequence item `- value` at `col` (first line unindented).
     pub(super) fn item(&self, v: &Value, col: usize) -> Result<String, EditError> {
         if self.flat(v) {
+            self.claim(col)?;
             return Ok(format!("- {}", self.flow(v)?));
         }
         let root = Value::Sequence(vec![v.clone()].into());
         let text = self.emit_root(&root, only_value(&root)?)?;
-        self.shift(&text, col)
+        self.shift(&text, col, col)
     }
 
     /// `v` on its own line at `col` (first line unindented).
     pub(super) fn own(&self, v: &Value, col: usize) -> Result<String, EditError> {
-        self.shift(&self.root(v)?, col)
+        if self.flat(v) {
+            self.claim(col)?;
+            return self.flow(v);
+        }
+        self.shift(&self.root(v)?, col, col)
     }
 
     /// A flow mapping entry `key: value`.
@@ -419,7 +470,16 @@ impl Render {
     ///
     /// `None` when a block scalar cannot hold the text (it needs escapes, or
     /// has no content); the caller then writes it as any other string.
-    pub(super) fn block_scalar(&self, text: &str, old: &BlockStyle) -> Option<String> {
+    pub(super) fn block_scalar(
+        &self,
+        text: &str,
+        old: &BlockStyle,
+    ) -> Result<Option<String>, EditError> {
+        self.block_text(text, old).transpose()
+    }
+
+    /// [`Render::block_scalar`], with its early returns.
+    fn block_text(&self, text: &str, old: &BlockStyle) -> Option<Result<String, EditError>> {
         let content = text.trim_end_matches('\n');
         if content.is_empty() || !scalar::block_text_ok(text) || self.one_line {
             return None;
@@ -461,6 +521,18 @@ impl Render {
         if size > self.limits.get_max_document_size() {
             return None;
         }
+        // Refused, not written another way: see `indent::over_budget`.
+        let spaces = lines
+            .iter()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let own = l.len().saturating_sub(l.trim_start_matches(' ').len());
+                old.content.saturating_add(own)
+            })
+            .fold(0, usize::saturating_add);
+        if let Err(e) = self.claim(spaces) {
+            return Some(Err(e));
+        }
         let mut out = String::with_capacity(size);
         out.push(if old.folded { '>' } else { '|' });
         if let Some(d) = digit {
@@ -483,7 +555,7 @@ impl Render {
                 out.push_str(self.nl);
             }
         }
-        Some(out)
+        Some(Ok(out))
     }
 
     /// `v` as one line of flow text, with an explicit stack (no recursion),

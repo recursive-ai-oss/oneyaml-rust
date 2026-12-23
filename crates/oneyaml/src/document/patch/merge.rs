@@ -186,7 +186,10 @@ pub(super) fn apply_merge_in(
 ) -> Result<(), PatchError> {
     let Value::Mapping(top) = patch else {
         // A patch that is not an object is the result.
-        doc.set_root(patch)?;
+        run.arm(doc);
+        let done = doc.set_root(patch).map(drop);
+        run.settle(doc);
+        done?;
         return run.check_size(doc);
     };
     let root = doc.root().map(|r| (r.id(), target_of(r)));
@@ -200,14 +203,20 @@ pub(super) fn apply_merge_in(
             };
         }
         _ => {
-            doc.set_root(without_nulls(patch))?;
+            run.arm(doc);
+            let done = doc.set_root(without_nulls(patch)).map(drop);
+            run.settle(doc);
+            done?;
             return run.check_size(doc);
         }
     };
     let first = new_frame(root, "", top);
     let mut stack = vec![first];
     while !stack.is_empty() {
-        step(doc, &mut run.texts, &mut stack).map_err(|(e, key)| {
+        run.arm(doc);
+        let done = step(doc, &mut run.texts, &mut stack);
+        run.settle(doc);
+        done.map_err(|(e, key)| {
             let pointer = pointer_of(&stack, key);
             e.at_default(&pointer)
         })?;

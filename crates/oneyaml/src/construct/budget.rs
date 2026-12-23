@@ -135,10 +135,27 @@ pub(crate) fn alias_byte_budget_exceeded(budget: usize, input: usize, span: Opti
         ),
         span,
     )
-    .with_help(format!(
+    .with_help(help(budget))
+}
+
+/// The same limit reached by the indentation an edit or patch would write.
+pub(crate) fn indentation_budget_exceeded(budget: usize, input: usize, span: Span) -> Error {
+    Error::new(
+        code::ALIAS_BYTE_BUDGET_EXCEEDED,
+        format!(
+            "indenting the written text takes more than what is left of {budget} bytes \
+             (for a document of {input} bytes)"
+        ),
+        Some(span),
+    )
+    .with_help(help(budget))
+}
+
+fn help(budget: usize) -> String {
+    format!(
         "raise Limits::alias_byte_budget (currently {budget} for this document), \
          or use Limits::unlimited() for fully trusted input"
-    ))
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,11 @@
 //! `Limits::max_document_size` is a limit on the edited text, to the byte:
 //! giving up early on a text that is too long refuses nothing that fits.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use oneyaml::{Document, EditError, Limits, NodeStyle, Settings, Value, path};
 

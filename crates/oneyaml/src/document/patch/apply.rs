@@ -60,6 +60,21 @@ impl Run {
         }
     }
 
+    /// Gives the next edit of `doc` what is left of the budget, for the
+    /// indentation it writes.
+    pub(super) fn arm(&self, doc: &mut Document) {
+        doc.indent.patch = self
+            .budget
+            .map(|budget| (budget, budget.saturating_sub(self.copied)));
+        doc.indent.take();
+    }
+
+    /// Counts the indentation that edit wrote, one byte for each space.
+    pub(super) fn settle(&mut self, doc: &mut Document) {
+        self.copied = self.copied.saturating_add(doc.indent.take());
+        doc.indent.patch = None;
+    }
+
     /// After a write: the document may not be longer than its size limit.
     pub(super) fn check_size(&self, doc: &Document) -> Result<(), PatchError> {
         if document_len(doc) > self.max_document {
@@ -122,7 +137,10 @@ pub(super) fn apply_ops_in(
     ops: &[PatchOp],
 ) -> Result<(), PatchError> {
     for (i, op) in ops.iter().enumerate() {
-        apply_op(doc, run, op).map_err(|e| e.in_op(i, op.name()))?;
+        run.arm(doc);
+        let done = apply_op(doc, run, op);
+        run.settle(doc);
+        done.map_err(|e| e.in_op(i, op.name()))?;
     }
     Ok(())
 }
@@ -417,6 +435,7 @@ fn copy(
     run.charge(size)?;
     let (value, _) = read(doc, &mut run.texts, from)?;
     run.charge(value_bytes(&value).saturating_sub(size))?;
+    run.arm(doc);
     add(doc, &mut run.texts, to, &value)
 }
 
@@ -493,6 +512,7 @@ fn relocate(
     let destination = locate(doc, to, true, &mut run.texts).ok();
     let (value, size) = read(doc, &mut run.texts, from)?;
     run.charge(value_bytes(&value).saturating_sub(size))?;
+    run.arm(doc);
     // The RFC removes first. When both places are in mappings and the
     // destination is not above the source, writing first gives the same result
     // without leaving a mapping empty (and so `{}`) in between.

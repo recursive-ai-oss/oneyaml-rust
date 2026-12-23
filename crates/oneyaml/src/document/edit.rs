@@ -37,6 +37,7 @@ use super::anchors::{Names, Removal};
 use super::carry::{self, Carry, Expect, Rel, Want, Window};
 use super::ckeys;
 use super::comments as cm;
+use super::indent::{Allowance, indentation, over_budget};
 use super::key::{self, AsKey, KeyArg};
 use super::path_arg::{self, IntoPath};
 use super::place::{self, Coll, SlotKind};
@@ -173,6 +174,22 @@ fn moved_len(r: &Removed, col: usize, target: usize) -> usize {
             render::reindented_len(&r.text, r.col, target),
             usize::saturating_add,
         )
+}
+
+/// The spaces that start the lines of `r` written in a block collection at
+/// column `col`, its value's lines moved to column `target`.
+fn moved_indentation(r: &Removed, col: usize, target: usize) -> usize {
+    let comments = r
+        .lead
+        .iter()
+        .chain(&r.tail)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let indent = l.len().saturating_sub(l.trim_start_matches(' ').len());
+            moved_col(indent, r.entry_col, col)
+        });
+    let value = indentation(&r.text, |n| moved_col(n, r.col, target));
+    comments.fold(col.saturating_add(value), usize::saturating_add)
 }
 
 /// Column `c` moved as far as column `from` moves to `to`.
@@ -1354,6 +1371,24 @@ impl Document {
             .map_err(|e| map_tree(e, Span::empty(0)))
     }
 
+    /// The indentation the edit in hand may write.
+    pub(super) fn allowance(&self) -> Allowance {
+        let input = self.span().len();
+        let (budget, room, summed) = match self.indent.patch {
+            Some((budget, room)) => (budget, room, true),
+            None => match self.settings().get_limits().get_alias_byte_budget(input) {
+                Some(budget) => (budget, budget, false),
+                None => return Allowance::UNBOUNDED,
+            },
+        };
+        Allowance {
+            budget,
+            room,
+            input,
+            summed,
+        }
+    }
+
     /// The renderer for new content in `context` (style inference);
     /// `flat`: multi-line strings as one-line flow text.
     ///
@@ -1365,7 +1400,7 @@ impl Document {
         context: Option<TreeNode<'_>>,
         flat: bool,
         layout: bool,
-    ) -> Result<Render, EditError> {
+    ) -> Result<Render<'_>, EditError> {
         let settings = self.settings();
         let emit = match context {
             Some(c) if layout => place::infer(c, settings.get_emit()),
@@ -1374,7 +1409,8 @@ impl Document {
         let at = context.map_or(Span::empty(0), TreeNode::span);
         let r = Render::new(settings, &emit, self.nl())?
             .with_styles(self.styles.clone())
-            .at(at);
+            .at(at)
+            .budgeted(self.allowance(), &self.indent);
         // New text follows the document's own schema: a string is quoted
         // when the document would read it as another type, not whenever
         // some other YAML reader might (`yes` is a string in YAML 1.2). A
@@ -2746,6 +2782,7 @@ impl Document {
         match self.op_replace_with(target, v, forced, false, keep) {
             Err(e)
                 if forced.is_none()
+                    && !over_budget(&e)
                     && (self.styles.is_some() || (retry_flat(&e) && multiline(v))) =>
             {
                 self.op_replace_with(target, v, forced, true, keep)
@@ -2940,7 +2977,10 @@ impl Document {
                             render.keep_style(sv, ScalarStyle::Plain)
                         }
                         Some(ScalarStyle::Literal | ScalarStyle::Folded) => {
-                            block_style(n, slot.kind).and_then(|old| render.block_scalar(sv, &old))
+                            match block_style(n, slot.kind) {
+                                Some(old) => render.block_scalar(sv, &old)?,
+                                None => None,
+                            }
                         }
                         _ => None,
                     }
@@ -3544,6 +3584,7 @@ impl Document {
                             Some(_) if !is_map && !r.flow => moved_col(r.col, r.entry_col, col),
                             _ => target,
                         };
+                        render.claim(moved_indentation(r, col, at))?;
                         render.check_size(moved_len(r, col, at))?;
                     }
                     reindent(&r.text, r.col, target).ok_or_else(|| {
@@ -3620,7 +3661,9 @@ impl Document {
                 }
                 last = self.op_insert_with(coll_id, key, at, payload, flat, level);
                 match &last {
-                    Err(e) if retry_flat(e) || retry_lead(e) || self.styles.is_some() => {}
+                    Err(e)
+                        if !over_budget(e)
+                            && (retry_flat(e) || retry_lead(e) || self.styles.is_some()) => {}
                     _ => return last,
                 }
             }

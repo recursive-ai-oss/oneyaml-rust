@@ -67,6 +67,7 @@ mod comment_edit;
 mod comments;
 mod edit;
 mod error;
+mod indent;
 mod key;
 mod lookup;
 mod patch;
@@ -2399,6 +2400,7 @@ pub struct Document {
     /// The styles asked for by the edit in progress; `None` outside a
     /// styled edit.
     styles: Option<style::Styles>,
+    indent: indent::Meter,
 }
 
 impl core::fmt::Debug for Document {
@@ -2466,6 +2468,7 @@ impl Clone for Document {
             serial: 0,
             ckeys: ckeys::Cache::default(),
             styles: None,
+            indent: indent::Meter::default(),
             explicit: self.explicit.clone(),
         }
     }
@@ -2488,6 +2491,7 @@ impl Document {
             serial: 0,
             ckeys: ckeys::Cache::default(),
             styles: None,
+            indent: indent::Meter::default(),
             explicit: None,
         }
     }
@@ -2512,6 +2516,7 @@ impl Document {
             serial: 0,
             ckeys: ckeys::Cache::default(),
             styles: None,
+            indent: indent::Meter::default(),
             explicit: None,
         }
     }

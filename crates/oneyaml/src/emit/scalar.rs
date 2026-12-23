@@ -155,6 +155,8 @@ pub(crate) struct Rules {
     value_quote: Option<Quote>,
     /// The most bytes of output wanted; writing stops soon after.
     max_output: usize,
+    /// See [`Rules::with_max_indent`].
+    max_indent: usize,
 }
 
 impl Rules {
@@ -231,6 +233,7 @@ impl Rules {
             key_quote: None,
             value_quote: None,
             max_output: usize::MAX,
+            max_indent: usize::MAX,
         })
     }
 
@@ -296,6 +299,18 @@ impl Rules {
     pub(crate) fn with_max_output(mut self, bytes: usize) -> Self {
         self.max_output = bytes;
         self
+    }
+
+    /// Stops writing once more than `bytes` spaces indent the lines. Output
+    /// cut short holds more than that, which is how the caller sees it.
+    pub(crate) fn with_max_indent(mut self, bytes: usize) -> Self {
+        self.max_indent = bytes;
+        self
+    }
+
+    /// The bound given to [`Rules::with_max_indent`].
+    pub(crate) fn max_indent(&self) -> usize {
+        self.max_indent
     }
 
     /// The bound given to [`Rules::with_max_output`].
@@ -716,15 +731,17 @@ impl Rules {
             _ => "+",
         });
         let body = text.strip_suffix('\n').unwrap_or(text);
+        let mut indented = 0usize;
         for line in body.split('\n') {
             out.push('\n');
             if !line.is_empty() {
+                indented = indented.saturating_add(block.content);
                 push_spaces(out, block.content);
                 out.push_str(line);
             }
             // Every line repeats the indentation, so one long string can
-            // pass the bound by itself.
-            if out.len() > self.max_output {
+            // pass a bound by itself.
+            if out.len() > self.max_output || indented > self.max_indent {
                 break;
             }
         }

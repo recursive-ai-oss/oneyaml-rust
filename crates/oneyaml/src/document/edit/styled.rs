@@ -11,6 +11,7 @@ use oneyaml_core::Path;
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind};
 use serde::Serialize;
 
+use super::super::indent::over_budget;
 use super::super::style::{Hints, NodeStyle, StyleRequest, Styles, typed_key};
 use super::{Document, EditError, NodeId, NodeMut, NodeRef, Payload, to_value, unsupported};
 use crate::document::key::{self, AsKey, KeyArg};
@@ -39,7 +40,7 @@ impl NodeMut<'_> {
             });
             let result = edit(self, &value);
             self.doc.styles = None;
-            if result.is_ok() {
+            if result.as_ref().map_or_else(over_budget, |_| true) {
                 return result;
             }
         }

@@ -46,6 +46,7 @@ use oneyaml_core::{Path, Span};
 use oneyaml_syntax::tree::{Fragment, Inserted, Node as TreeNode, SyntaxKind};
 
 use super::comments::{self as cm, Key};
+use super::indent;
 
 /// What a comment write must leave as it is, recorded before it
 /// (see [`Document::check_after`]).
@@ -368,6 +369,16 @@ impl Document {
         out
     }
 
+    /// Refuses comment lines whose indentation is past the alias byte
+    /// budget, before their text is built.
+    fn claim_lines(&self, pad: &str, raws: &[String]) -> Result<(), EditError> {
+        let allowed = self.allowance();
+        if pad.len().saturating_mul(raws.len()) > allowed.room {
+            return Err(indent::refuse(allowed, self.span()));
+        }
+        Ok(())
+    }
+
     /// Comment lines `raws` at `pad` as the lines after the one `e` ends
     /// (see [`after_line`]), with an empty line after them when `blank`.
     fn insert_after_line(
@@ -378,6 +389,7 @@ impl Document {
         blank: bool,
         b: &mut Before,
     ) -> Result<Vec<TreeId>, EditError> {
+        self.claim_lines(pad, raws)?;
         let puts = {
             let e = match e {
                 Some(e) => Some(self.tree().get(e).map_err(|_| EditError::StaleNode)?),
@@ -414,6 +426,7 @@ impl Document {
         raws: &[String],
         b: &mut Before,
     ) -> Result<Vec<TreeId>, EditError> {
+        self.claim_lines(pad, raws)?;
         let nl = self.nl();
         let frag = self.trivia_fragment(&lines_text(pad, raws, nl, false, true, false))?;
         self.border_put(b, Put::LineAfter(sibling));
