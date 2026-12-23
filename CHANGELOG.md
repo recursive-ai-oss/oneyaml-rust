@@ -15,14 +15,55 @@ MSRV change is always announced here (the MSRV policy is in the
 Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 [migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.4.0/docs/migrating-from-serde-yaml.md).
 
-## 1.4.1
+## 1.4.0 — 2026-12-23
 
-**Upgrading from 1.4.0.** No public item is removed or changed. Output bytes
-of accepted edits are the same. One thing to know: an edit or patch that would
-indent what it writes by more than the alias byte budget is now refused.
+`oneyaml` 1.4.0, `oneyaml-core` 1.4.0, `oneyaml-syntax` 0.3.0. MSRV
+unchanged (Rust 1.85). `oneyaml-syntax` moves to 0.3.0 because it refuses
+input it used to accept. The optional `serde_json` dependency now needs
+1.0.157 or later.
+
+**Upgrading from 1.3.** No public item is removed or changed. Five things to
+know:
+
+- **Reading after an edit is fast again.** If your program edits a document
+  and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
+  take several times as long as 1.2.0, and longer still when patches are
+  refused; this release brings that back to about 1.2.0's speed, and those
+  reads always returned correct results. Details are under *Performance*.
+- **Some input that 1.3.0 accepted is now refused:** a character that is not
+  printable, such as a control character, in the content of a block scalar
+  (`|` or `>`), or in the name or parameters of a directive other than `%YAML`
+  and `%TAG`. The error is the new code `Y0036`. To keep such a character in a
+  string, write the string double-quoted and escape it (`"a\x01b"`). Details
+  are under *Fixed*.
+- **Two anchor bugs are fixed**, which matter if you edit files with tags and
+  anchors: replacing a value could drop its anchor, and `set_anchor` could put
+  the anchor on a mapping's first key instead of on the mapping. Details are
+  under *Fixed*.
+- **If you use `Compat::serde_yaml()` and your files have tagged scalars** such
+  as `!Square 2.0`, a `Value` now holds the number 2.0, as in `serde_yaml`,
+  and no longer the string. Write such a value with `to_string_with` and the
+  same settings: `to_string` refuses it with error `Y3015`. Without the preset
+  nothing changes. Details, and how to keep the strings, are under *Fixed*.
+- **A very large edit can now be refused:** an edit or patch that would indent
+  what it writes by more than the alias byte budget (at least 64 MiB of
+  spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. Raise
+  `Limits::alias_byte_budget` if you need it. Details are under *Changed*.
 
 ### Added
 
+- **Edits that choose a style.** `NodeMut::set_styled`, `insert_styled`,
+  `push_styled`, `insert_at_styled` and `replace_at_styled` write a value in
+  the `NodeStyle` you ask for: plain, single-quoted, double-quoted, literal or
+  folded scalars, and block or flow collections. A `StyleRequest` also styles
+  the nodes inside the value, by path.
+
+  A style never changes the value: it is always read back as given, and a
+  style that cannot hold it falls back to one that can. A styled edit is
+  refused only where the edit without a style is.
+- **Inserting a mapping entry at a position.** `NodeMut::insert_entry_at` and
+  `insert_entry_at_styled` insert a new entry at an index instead of at the
+  end.
 - `oneyaml_syntax::event::ExpansionBudget`: counts written-out tags, and the
   alias copies a consumer reports, against `Limits::alias_byte_budget` while
   reading events, for each document. Opt-in: nothing changes for consumers
@@ -54,55 +95,6 @@ indent what it writes by more than the alias byte budget is now refused.
   text. It is the same `Y2002`; the span it points at may differ, and a value
   that is both too long and impossible to write may now report `Y2002` instead
   of `Y3015`.
-
-## 1.4.0 — 2026-12-23
-
-`oneyaml` 1.4.0, `oneyaml-core` 1.4.0, `oneyaml-syntax` 0.3.0. MSRV
-unchanged (Rust 1.85). `oneyaml-syntax` moves to 0.3.0 because it refuses
-input it used to accept. The optional `serde_json` dependency now needs
-1.0.157 or later.
-
-**Upgrading from 1.3.** No public item is removed or changed. Four things to
-know:
-
-- **Reading after an edit is fast again.** If your program edits a document
-  and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
-  take several times as long as 1.2.0, and longer still when patches are
-  refused; this release brings that back to about 1.2.0's speed, and those
-  reads always returned correct results. Details are under *Performance*.
-- **Some input that 1.3.0 accepted is now refused:** a character that is not
-  printable, such as a control character, in the content of a block scalar
-  (`|` or `>`), or in the name or parameters of a directive other than `%YAML`
-  and `%TAG`. The error is the new code `Y0036`. To keep such a character in a
-  string, write the string double-quoted and escape it (`"a\x01b"`). Details
-  are under *Fixed*.
-- **Two anchor bugs are fixed**, which matter if you edit files with tags and
-  anchors: replacing a value could drop its anchor, and `set_anchor` could put
-  the anchor on a mapping's first key instead of on the mapping. Details are
-  under *Fixed*.
-- **If you use `Compat::serde_yaml()` and your files have tagged scalars** such
-  as `!Square 2.0`, a `Value` now holds the number 2.0, as in `serde_yaml`,
-  and no longer the string. Write such a value with `to_string_with` and the
-  same settings: `to_string` refuses it with error `Y3015`. Without the preset
-  nothing changes. Details, and how to keep the strings, are under *Fixed*.
-
-### Added
-
-- **Edits that choose a style.** `NodeMut::set_styled`, `insert_styled`,
-  `push_styled`, `insert_at_styled` and `replace_at_styled` write a value in
-  the `NodeStyle` you ask for: plain, single-quoted, double-quoted, literal or
-  folded scalars, and block or flow collections. A `StyleRequest` also styles
-  the nodes inside the value, by path.
-
-  A style never changes the value: it is always read back as given, and a
-  style that cannot hold it falls back to one that can. A styled edit is
-  refused only where the edit without a style is.
-- **Inserting a mapping entry at a position.** `NodeMut::insert_entry_at` and
-  `insert_entry_at_styled` insert a new entry at an index instead of at the
-  end.
-
-### Fixed
-
 - **`Compat::serde_yaml()` now gives a tagged scalar in a `Value` the kind
   `serde_yaml` gives it.** `!Square 2.0` holds the number 2.0, so converting
   the value to JSON gives `{"!Square":2.0}`, not `{"!Square":"2.0"}`.
