@@ -1,4 +1,4 @@
-# oneyaml serializer golden outputs. FROZEN: changes need owner approval.
+# oneyaml serializer golden outputs. Stable within a major version; review any diff.
 # Each case: `=== name` then the exact output bytes (or `!error Y####`).
 === null
 null

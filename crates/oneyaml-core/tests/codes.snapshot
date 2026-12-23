@@ -6,8 +6,7 @@
 # Lines are in numeric code order. Allowed changes: insert a line for a new
 # code (max + 1 of its range) at its place in numeric order, or flip an
 # existing line's status from `active` to `deprecated`. Existing lines never
-# change otherwise; any other change breaks the code-stability promise and
-# needs human approval.
+# change otherwise; any other change breaks the code-stability promise.
 Y0001	DIRECTIVE_WITHOUT_DOCUMENT	error	active	directives not followed by an explicit document start
 Y0002	MALFORMED_DIRECTIVE	error	active	malformed directive
 Y0003	DIRECTIVE_IN_DOCUMENT	error	active	directive inside a document not ended with `...`

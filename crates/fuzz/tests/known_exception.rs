@@ -12,7 +12,7 @@
 use oneyaml_core::Settings;
 use oneyaml_syntax::tree::{Fragment, SyntaxTree, TreeEditError, compare_trees};
 
-/// The PLAN repro: lenient, a failed directive block whose document ends
+/// The minimal repro: lenient, a failed directive block whose document ends
 /// in a `Y0028` warning, quotes and byte order marks, then
 /// `append_child(root, "---\nq\n")`.
 const REPRO: &str = "%YAML 1.2\nc: x\n\u{feff}'q\n\u{feff}---\na: b: z\nc: d\n\u{feff}...\nw: x\n";

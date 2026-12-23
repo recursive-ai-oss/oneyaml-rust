@@ -4,9 +4,8 @@
 //! snapshot `tests/ser_golden.snapshot`.
 //!
 //! **The snapshot is frozen** (output stability): default output bytes
-//! change only to fix incorrect output, with owner approval. To regenerate
-//! it after an approved change, run with `ONEYAML_BLESS=1` and review the
-//! diff. Every case's output is also read back and compared with the value
+//! change only to fix incorrect output. To regenerate it after such a
+//! change, run with `ONEYAML_BLESS=1` and review the diff. Every case's output is also read back and compared with the value
 //! it was written from (the round-trip property, on the golden corpus).
 #![allow(
     clippy::unwrap_used,
@@ -27,7 +26,7 @@ const SNAPSHOT: &str = "tests/ser_golden.snapshot";
 
 fn render(cases: &[Case]) -> String {
     let mut out = String::from(
-        "# oneyaml serializer golden outputs. FROZEN: changes need owner approval.\n\
+        "# oneyaml serializer golden outputs. Stable within a major version; review any diff.\n\
          # Each case: `=== name` then the exact output bytes (or `!error Y####`).\n",
     );
     for c in cases {

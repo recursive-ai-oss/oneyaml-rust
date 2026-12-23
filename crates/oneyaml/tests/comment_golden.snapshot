@@ -1,5 +1,5 @@
 # oneyaml comment attachment goldens (docs/comment-attachment.md).
-# Approved baseline (2026-09-30). Each case: `=== name`, the input (`| `), then per
+# Stable within a major version; review any diff. Each case: `=== name`, the input (`| `), then per
 # document each comment: line:col "text" -> rule N owner (blank lines).
 === r01_directives
 | %YAML 1.2

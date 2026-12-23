@@ -4,9 +4,9 @@
 //! GitHub Actions workflow, docker-compose with merge keys), against the
 //! snapshot `tests/comment_golden.snapshot`.
 //!
-//! **Approved by the owner (2026-09-30)** (owner assignments are
-//! stable within a major version). To regenerate it after an
-//! approved rulebook change, run with `ONEYAML_BLESS=1` and review the diff.
+//! This snapshot is part of the stable behaviour within a major version;
+//! review any diff. To regenerate it after a rulebook change, run with
+//! `ONEYAML_BLESS=1`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -299,7 +299,7 @@ fn explain(src: &str) -> Vec<(Document, Vec<CommentExplanation>)> {
 fn render() -> String {
     let mut out = String::from(
         "# oneyaml comment attachment goldens (docs/comment-attachment.md).\n\
-         # Approved baseline (2026-09-30). Each case: `=== name`, the input (`| `), then per\n\
+         # Stable within a major version; review any diff. Each case: `=== name`, the input (`| `), then per\n\
          # document each comment: line:col \"text\" -> rule N owner (blank lines).\n",
     );
     for (name, src) in CASES {

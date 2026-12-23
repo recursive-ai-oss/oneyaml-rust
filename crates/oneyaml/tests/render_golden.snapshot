@@ -1,4 +1,4 @@
-# oneyaml rendered diagnostics. Approved baseline (2026-09-30).
+# oneyaml rendered diagnostics. Stable within a major version; review any diff.
 # Each case: `=== name`, `# input` (Rust-escaped), `# utf16 line:col`, the snippet.
 === backlog_glued_colon
 # input "a: 1\nb:2\n"

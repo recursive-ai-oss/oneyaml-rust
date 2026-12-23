@@ -129,7 +129,6 @@ const HASH_ALLOWED: &[(&str, &str)] = &[
         "# Event-stream hashes per case, recorded at",
     ),
     // Provenance of the published measurements (generated).
-    ("docs/conformance.md", "Measured on "),
     ("docs/performance.md", "| rustc | rustc "),
     ("docs/performance.md", "- **Measured** "),
     // Upstream revisions: the yaml-test-suite data and libyaml.

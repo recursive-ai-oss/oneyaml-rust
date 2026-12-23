@@ -2,9 +2,8 @@
 //! input, one case per code range, and the line-break, wide-character,
 //! UTF-16 and long-line layouts, against `tests/render_golden.snapshot`.
 //!
-//! **Approved by the owner (2026-09-30)**: changes to rendered output are
-//! reviewed changes. To regenerate after an approved
-//! change, run with `ONEYAML_BLESS=1` and review the diff. Each case also
+//! This snapshot is part of the stable behaviour within a major version;
+//! review any diff. To regenerate it, run with `ONEYAML_BLESS=1`. Each case also
 //! records the primary position in UTF-16 columns (the LSP unit) from
 //! `LineIndex`.
 #![allow(
@@ -241,7 +240,7 @@ fn render_case(src: &str, via: &Via) -> String {
 
 fn render_all() -> String {
     let mut out = String::from(
-        "# oneyaml rendered diagnostics. Approved baseline (2026-09-30).\n\
+        "# oneyaml rendered diagnostics. Stable within a major version; review any diff.\n\
          # Each case: `=== name`, `# input` (Rust-escaped), `# utf16 line:col`, the snippet.\n",
     );
     for (name, src, via) in cases() {

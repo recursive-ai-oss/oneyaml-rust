@@ -1,9 +1,9 @@
 # yaml-test-suite conformance: oneyaml vs. other Rust YAML parsers
 
-Measured on 2026-10-21 at workspace revision `e24c4f8`, on the vendored
-yaml-test-suite (release `data-2022-01-17`, commit `6e6c296a`; 402 cases:
-308 valid, 94 error; see `crates/test-suite/data/yaml-test-suite/SOURCE.md`),
-with rustc 1.97.1.
+Measured on 2026-12-23 with `oneyaml-syntax` 0.3.0, as in the oneyaml 1.4.0
+release tree, on the vendored yaml-test-suite
+(release `data-2022-01-17`, commit `6e6c296a`; 402 cases: 308 valid, 94 error;
+see `crates/test-suite/data/yaml-test-suite/SOURCE.md`), with rustc 1.97.1.
 
 Reproduce (the tables below are this command's output, verbatim):
 
@@ -36,7 +36,8 @@ in `cargo test`.
 | libyaml | `unsafe-libyaml = "=0.2.11"` (c2rust translation of libyaml at commit `2c891fc7`; what `serde_yaml` and `serde_yaml_ng` 0.10.0 parse with) | events, classification |
 | yaml-edit | `yaml-edit = "=0.3.2"`, `YamlFile::parse` (+ optional `validator::Validator`) | classification, round trip |
 
-All are the newest crates.io releases at the time of measurement. They are
+The versions are the ones the `oracles` crate pins; some of these projects have
+newer releases, which were not measured. They are
 dependencies of the unpublished `oracles` crate only;
 `cargo tree -i oracles --workspace` shows nothing depends on it, and no
 published crate's `cargo tree -e all` contains any of them.
@@ -50,7 +51,7 @@ The criterion other projects publish (and the one matrix.yaml.info uses):
 
 | Parser | Version | Valid | Error | Total | Error + prefix (vendored / corrected) | Notes |
 |---|---|---|---|---|---|---|
-| oneyaml-syntax | 0.2.1 | 308/308 | 94/94 | 402/402 | 83 / 94 of 94 |  |
+| oneyaml-syntax | 0.3.0 | 308/308 | 94/94 | 402/402 | 83 / 94 of 94 |  |
 | saphyr-parser | 0.1.0 | 308/308 | 94/94 | 402/402 | 55 / 55 of 94 | API lacks `...` marker, flow `{}`/`[]` markers, anchor names (compared by order); ignored |
 | yaml-rust2 | 0.13.0 | 308/308 | 94/94 | 402/402 | 57 / 56 of 94 | API lacks `---` marker, `...` marker, flow `{}`/`[]` markers, anchor names (compared by order); ignored |
 | libyaml (unsafe-libyaml) | 0.2.11 | 252/308 | 78/94 | 330/402 | 50 / 55 of 94 |  |
