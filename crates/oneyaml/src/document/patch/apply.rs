@@ -353,7 +353,7 @@ fn read(
     };
     let node = doc.node(id)?.resolved();
     let size = node.span().len();
-    let value = node.deserialize::<Value>().map_err(|e| {
+    let value = node.deserialize_alone::<Value>().map_err(|e| {
         let kind = if e.kind() == crate::ErrorKind::Limit {
             PatchErrorKind::Limit
         } else {

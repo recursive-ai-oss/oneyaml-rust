@@ -2891,7 +2891,7 @@ impl Document {
         // (the same at every depth). The entries written are
         // counted against the entries meant, O(the node).
         let repeats = self.settings().get_duplicate_keys() != oneyaml_core::DuplicateKeys::Error;
-        r.deserialize::<Value>()
+        r.deserialize_alone::<Value>()
             .is_ok_and(|x| x == *v && (!repeats || written_entries(n) == value_entries(&x)))
     }
 
@@ -7540,12 +7540,14 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
+        let prior = self.shared.prior(self.index);
         let source = || {
             match doc {
                 Some(d) => crate::construct::tree::TreeSource::over(tree, d),
                 None => crate::construct::tree::TreeSource::new(tree),
             }
             .with_doc_tags(&self.shared.tags)
+            .with_prior(prior)
         };
         let lines = Some(&self.shared.lines);
         // The text is read only to locate an error.

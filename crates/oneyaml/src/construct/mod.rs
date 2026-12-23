@@ -436,6 +436,13 @@ pub(crate) trait Source<'a> {
         Ok(Vec::new())
     }
 
+    /// What the documents before the one this source reads spend of the
+    /// budgets a stream shares ([`budget::Tally`]); zero for a source that
+    /// reads a stream from its start.
+    fn prior(&self) -> budget::Tally {
+        budget::Tally::default()
+    }
+
     /// For a source that reads part of a document (a per-node read): how
     /// many own nodes of the document precede what it reads, so the alias
     /// budget is the one the whole read has at the same point.

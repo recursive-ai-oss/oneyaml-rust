@@ -58,6 +58,15 @@ use crate::error::Error;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// **Alias budgets.** With [`Limits::untrusted()`](crate::Limits::untrusted)
+/// and limits made from it, the documents of a stream share one node budget
+/// and one byte budget for reads. A document is charged for what the ones
+/// before it in the text expand, whether or not they were read, so the order
+/// of reads does not matter and reading a document again is not charged
+/// again. The first read of a later document counts the stream (O(stream)),
+/// and so does the first after an edit. With other limits each document has
+/// its own budgets ([`Limits`](crate::Limits)).
 pub struct Stream {
     /// The stream as one document: owns the tree; [`Stream::document_mut`]
     /// points it at one document.

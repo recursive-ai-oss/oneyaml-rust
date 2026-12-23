@@ -15,7 +15,8 @@
 //! * a `%TAG` tag joined into an enum variant name that names no variant
 //!   costs the joined text (`de/scalar.rs`).
 //!
-//! The budget is per document and incremental, like the node budget:
+//! The budget is per document, or per stream where the limits say so
+//! (`Limits::get_alias_budgets_per_stream`), and incremental, like the node budget:
 //! `Limits::get_alias_byte_budget(bytes of the document read so far)`,
 //! measured from the document's start (its `DocStart` event, `---` or its
 //! first content) to the end of the last source event read. A per-node read
@@ -36,6 +37,25 @@ use oneyaml_core::{Limits, Span, code};
 
 use crate::de::scalar::VariantMemo;
 use crate::error::Error;
+
+/// What the documents of a stream before the one being read spend of the
+/// budgets they share: own nodes, expanded nodes, and expansion bytes.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Tally {
+    pub(crate) own: usize,
+    pub(crate) expanded: usize,
+    pub(crate) bytes: usize,
+}
+
+impl Tally {
+    pub(crate) fn plus(self, o: Tally) -> Tally {
+        Tally {
+            own: self.own.saturating_add(o.own),
+            expanded: self.expanded.saturating_add(o.expanded),
+            bytes: self.bytes.saturating_add(o.bytes),
+        }
+    }
+}
 
 /// What the parts of one read share: the byte meter (the expander charges
 /// expansion, the deserializer joined variant names) and the variant memo
@@ -83,6 +103,15 @@ impl ByteMeter {
         self.input.set(0);
     }
 
+    pub(crate) fn spent(&self) -> usize {
+        self.spent.get()
+    }
+
+    /// Bytes spent by the documents before the one about to be read.
+    pub(crate) fn add_spent(&self, bytes: usize) {
+        self.spent.set(self.spent.get().saturating_add(bytes));
+    }
+
     /// `bytes` of the document have been read (monotone).
     pub(crate) fn read_to(&self, bytes: usize) {
         if bytes > self.input.get() {
@@ -102,9 +131,9 @@ impl ByteMeter {
     /// `Y2009` at `span` when they do not.
     pub(crate) fn check(&self, bytes: usize, span: Option<Span>) -> Result<(), Error> {
         match self.budget() {
-            Some(budget) if self.spent.get().saturating_add(bytes) > budget => {
-                Err(alias_byte_budget_exceeded(budget, self.input.get(), span))
-            }
+            Some(budget) if self.spent.get().saturating_add(bytes) > budget => Err(
+                alias_byte_budget_exceeded(&self.limits, budget, self.input.get(), span),
+            ),
             _ => Ok(()),
         }
     }
@@ -125,17 +154,24 @@ impl ByteMeter {
 }
 
 /// The `Y2009` limit error (the help names the setting).
-pub(crate) fn alias_byte_budget_exceeded(budget: usize, input: usize, span: Option<Span>) -> Error {
+pub(crate) fn alias_byte_budget_exceeded(
+    limits: &Limits,
+    budget: usize,
+    input: usize,
+    span: Option<Span>,
+) -> Error {
+    let shared = limits.get_alias_budgets_per_stream();
+    let what = if shared { "stream" } else { "document" };
     Error::new(
         code::ALIAS_BYTE_BUDGET_EXCEEDED,
         format!(
             "expansion (alias copies and `%TAG` prefixes repeated per use) \
              materialises more than {budget} bytes \
-             (after {input} bytes of the document)"
+             (after {input} bytes of the {what})"
         ),
         span,
     )
-    .with_help(help(budget))
+    .with_help(help(budget, scope(shared)))
 }
 
 /// The same limit reached by the indentation an edit or patch would write.
@@ -148,12 +184,21 @@ pub(crate) fn indentation_budget_exceeded(budget: usize, input: usize, span: Spa
         ),
         Some(span),
     )
-    .with_help(help(budget))
+    .with_help(help(budget, scope(false)))
 }
 
-fn help(budget: usize) -> String {
+/// What a budget covers, for messages.
+pub(crate) fn scope(shared: bool) -> &'static str {
+    if shared {
+        "for all documents of the stream together"
+    } else {
+        "for this document"
+    }
+}
+
+fn help(budget: usize, scope: &str) -> String {
     format!(
-        "raise Limits::alias_byte_budget (currently {budget} for this document), \
+        "raise Limits::alias_byte_budget (currently {budget} {scope}), \
          or use Limits::unlimited() for fully trusted input"
     )
 }

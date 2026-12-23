@@ -15,6 +15,7 @@
 //! the parser's feed yield identical events, spans included, on the whole
 //! corpus.
 
+use super::budget::Tally;
 use std::borrow::Cow;
 
 use oneyaml_core::{Diagnostic, Severity, Span};
@@ -43,6 +44,8 @@ pub(crate) struct TreeSource<'a> {
     done: bool,
     /// Each distinct tag resolved once.
     tags: TagCache<'a>,
+    /// [`Source::prior`].
+    prior: Tally,
 }
 
 /// A warning the replay will meet: its element's preorder index, its
@@ -159,6 +162,7 @@ impl<'a> TreeSource<'a> {
             end: tree.source().len(),
             done: false,
             tags: TagCache::default(),
+            prior: Tally::default(),
         }
     }
 
@@ -166,6 +170,12 @@ impl<'a> TreeSource<'a> {
     /// reads share each `%TAG`-prefixed tag, never resolving it again).
     pub(crate) fn with_doc_tags(mut self, doc: &'a crate::document::tags::DocTags) -> Self {
         self.tags = TagCache::with_doc(doc);
+        self
+    }
+
+    /// What the documents before the one read spend of shared budgets.
+    pub(crate) fn with_prior(mut self, prior: Tally) -> Self {
+        self.prior = prior;
         self
     }
 
@@ -423,6 +433,10 @@ impl<'a> Replay<'a> {
 }
 
 impl<'a> Source<'a> for TreeSource<'a> {
+    fn prior(&self) -> Tally {
+        self.prior
+    }
+
     fn replay_last(&self) -> Option<Replay<'a>> {
         self.last_entered.map(|node| Replay {
             tree: self.tree,
@@ -498,6 +512,12 @@ pub(crate) struct NodeSource<'a> {
 }
 
 impl<'a> NodeSource<'a> {
+    /// As [`TreeSource::with_prior`].
+    pub(crate) fn with_prior(mut self, prior: Tally) -> Self {
+        self.inner = self.inner.with_prior(prior);
+        self
+    }
+
     pub(crate) fn new(
         tree: &'a SyntaxTree,
         node: TreeNode<'a>,
@@ -570,6 +590,10 @@ impl<'a> Source<'a> for NodeSource<'a> {
             }
         }
         Ok(out)
+    }
+
+    fn prior(&self) -> Tally {
+        self.inner.prior
     }
 
     fn nodes_before(&mut self) -> Option<usize> {

@@ -15,6 +15,7 @@ use super::key::{self, AsKey, KeyArg};
 use super::lookup::KeyKind;
 use super::path_arg::{self, IntoPath};
 use super::{Document, EditError, NodeId};
+use crate::construct::budget::Tally;
 use crate::construct::scalar::{is_merge_key, resolve, scalar_value};
 use crate::construct::tree::yaml11_of;
 use crate::error::Error;
@@ -262,6 +263,16 @@ impl<'d> NodeRef<'d> {
     /// *below this node* and the span in the document's text, limit
     /// errors, and errors inside the node or the anchors it reaches.
     pub fn deserialize<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
+        self.read_after(self.doc.shared.prior(self.doc.index))
+    }
+
+    /// [`NodeRef::deserialize`] for an edit's or patch's own use: each has
+    /// budgets of its own, whatever the documents before this one spend.
+    pub(super) fn deserialize_alone<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
+        self.read_after(Tally::default())
+    }
+
+    fn read_after<T: serde::de::DeserializeOwned>(self, prior: Tally) -> Result<T, Error> {
         let doc = self.doc;
         if let Some(e) = doc.shared.pre_error(doc.index) {
             return Err(e);
@@ -276,15 +287,18 @@ impl<'d> NodeRef<'d> {
         // The own nodes before the node (the whole read's count at
         // it), from the document's cached position list: O(log n).
         let before = move || document.map_or(0, |d| doc.nodes_before(d, node));
+        // (The expander adds `prior` itself.)
+        let stream_before = move || before().saturating_add(prior.own);
         let source = || {
             crate::construct::tree::NodeSource::new(
                 tree,
                 node,
                 Box::new(before),
                 yaml11,
-                self.outside_anchors(&before),
+                self.outside_anchors(&stream_before),
                 &doc.shared.tags,
             )
+            .with_prior(prior)
         };
         let lines = Some(&doc.shared.lines);
         // Warnings are discarded: at most 16 built.
@@ -375,6 +389,7 @@ impl<'d> NodeRef<'d> {
                             };
                             if let Some(budget) = over(upto) {
                                 return Err(crate::construct::expand::alias_budget_exceeded(
+                                    limits,
                                     budget,
                                     upto,
                                     Some(sub.span()),

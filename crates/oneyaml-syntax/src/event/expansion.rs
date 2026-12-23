@@ -17,13 +17,17 @@ use super::{Event, EventKind, Sourced, TagKey};
 /// do in the typed reads of `oneyaml`. The parser does not apply this count
 /// by itself.
 ///
-/// The count starts again with each document. A consumer that keeps every
-/// document of a stream sets its own limit for the whole.
+/// Under limits derived from [`Limits::untrusted()`]
+/// ([`Limits::get_alias_budgets_per_stream`]) the documents of a stream share
+/// the budget: it counts over them all, against the bytes of the stream read
+/// so far, so make one `ExpansionBudget` for each stream. Under the others
+/// the count starts again with each document, and a consumer that keeps
+/// every document of a stream sets its own limit for the whole.
 ///
 /// The count is the one the typed reads of `oneyaml` make, with the same
 /// code (`Y2009`): each node tag written with a `%TAG` handle costs its
-/// directive's decoded prefix, per document, against the budget for the
-/// bytes of the document read so far. A consumer that also copies anchored
+/// directive's decoded prefix, against the budget for the bytes read so
+/// far. A consumer that also copies anchored
 /// nodes for their aliases adds those copies with
 /// [`ExpansionBudget::charge`].
 ///
@@ -41,9 +45,11 @@ use super::{Event, EventKind, Sourced, TagKey};
 #[derive(Clone, Debug)]
 pub struct ExpansionBudget<'a> {
     limits: Limits,
-    /// Bytes charged in the current document.
+    /// Bytes charged in the current document, or in the stream where its
+    /// documents share the budget.
     spent: usize,
-    /// Where the current document starts, and its bytes read so far.
+    /// Where the current document (or the stream) starts, and its bytes
+    /// read so far.
     start: usize,
     read: usize,
     /// Decoded length of each directive's prefix, decoded once.
@@ -67,7 +73,7 @@ impl<'a> ExpansionBudget<'a> {
     ///
     /// # Errors
     ///
-    /// `Y2009` at the event when its tag takes the document past the
+    /// `Y2009` at the event when its tag takes the count past the
     /// budget. Nothing is charged for it.
     pub fn event<E: Borrow<Event<'a>>>(
         &mut self,
@@ -75,6 +81,14 @@ impl<'a> ExpansionBudget<'a> {
     ) -> Result<(), Box<Diagnostic>> {
         let span = event.event().span();
         match event.event().kind() {
+            EventKind::StreamStart => {
+                self.spent = 0;
+                self.start = 0;
+                self.read = 0;
+            }
+            EventKind::DocumentStart { .. } if self.limits.get_alias_budgets_per_stream() => {
+                self.read_to(span.end);
+            }
             EventKind::DocumentStart { .. } => {
                 self.spent = 0;
                 self.start = span.start;
@@ -111,7 +125,7 @@ impl<'a> ExpansionBudget<'a> {
     }
 
     /// Counts `bytes` the consumer is about to copy at `span`, in the
-    /// current document.
+    /// current document (against the budget the event's tag would be).
     ///
     /// For an alias, that is the most text the consumer can hand out for
     /// the anchored node and the nodes below it: of each, its value, its
@@ -125,7 +139,7 @@ impl<'a> ExpansionBudget<'a> {
         let spent = self.spent.saturating_add(bytes);
         if let Some(budget) = self.limits.get_alias_byte_budget(self.read) {
             if bytes > 0 && spent > budget {
-                return Err(Box::new(exceeded(budget, self.read, span)));
+                return Err(Box::new(self.exceeded(budget, span)));
             }
         }
         self.spent = spent;
@@ -135,21 +149,27 @@ impl<'a> ExpansionBudget<'a> {
     fn read_to(&mut self, end: usize) {
         self.read = self.read.max(end.saturating_sub(self.start));
     }
-}
 
-/// The refusal, worded as the typed reads word it.
-fn exceeded(budget: usize, read: usize, span: Span) -> Diagnostic {
-    Diagnostic::error(
-        code::ALIAS_BYTE_BUDGET_EXCEEDED,
-        format!(
-            "expansion (alias copies and `%TAG` prefixes repeated per use) \
-             materialises more than {budget} bytes \
-             (after {read} bytes of the document)"
-        ),
-        Label::new(span, ""),
-    )
-    .with_help(format!(
-        "raise Limits::alias_byte_budget (currently {budget} for this document), \
-         or use Limits::unlimited() for fully trusted input"
-    ))
+    /// The refusal, worded as the typed reads word it.
+    fn exceeded(&self, budget: usize, span: Span) -> Diagnostic {
+        let read = self.read;
+        let (what, scope) = if self.limits.get_alias_budgets_per_stream() {
+            ("stream", "for all documents of the stream together")
+        } else {
+            ("document", "for this document")
+        };
+        Diagnostic::error(
+            code::ALIAS_BYTE_BUDGET_EXCEEDED,
+            format!(
+                "expansion (alias copies and `%TAG` prefixes repeated per use) \
+                 materialises more than {budget} bytes \
+                 (after {read} bytes of the {what})"
+            ),
+            Label::new(span, ""),
+        )
+        .with_help(format!(
+            "raise Limits::alias_byte_budget (currently {budget} {scope}), \
+             or use Limits::unlimited() for fully trusted input"
+        ))
+    }
 }

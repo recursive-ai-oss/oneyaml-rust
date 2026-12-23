@@ -54,6 +54,7 @@ use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree};
 #[cfg(test)]
 use crate::construct::Node as Ev;
 use crate::construct::Source;
+use crate::construct::budget::Tally;
 use crate::construct::settings::read_diagnostics;
 use crate::construct::tree::TreeSource;
 use crate::error::Error;
@@ -166,6 +167,10 @@ struct Shared {
     /// first read that needs it, dropped by every edit. `u32`: a tree has at
     /// most `u32::MAX` elements (`Y2006`).
     node_events: OnceLock<Vec<u32>>,
+    /// What the documents before each document spend of the budgets a
+    /// stream shares ([`Shared::prior`]): built by the first read that needs
+    /// it, dropped by every edit.
+    tallies: OnceLock<Vec<Tally>>,
     /// The resolved `%TAG`-prefixed tags, for node reads:
     /// built on the first read that needs them, kept across edits (they
     /// cannot change them, see `tags.rs`), rebuilt for a copy.
@@ -359,6 +364,7 @@ impl Shared {
             lines: self.lines.clone(),
             // An edit follows the copy and would drop it (O(1) instead).
             node_events: OnceLock::new(),
+            tallies: OnceLock::new(),
             tags: tags::DocTags::new(),
             nl: self.nl,
             mode: self.mode,
@@ -459,6 +465,7 @@ impl Shared {
             anchors: OnceLock::new(),
             lines: OnceLock::new(),
             node_events: OnceLock::new(),
+            tallies: OnceLock::new(),
             tags: tags::DocTags::new(),
             nl,
             mode: Mode::Strict { single: true },
@@ -538,6 +545,7 @@ impl Shared {
         self.lines = OnceLock::new();
         self.cap_view = OnceLock::new();
         self.node_events = OnceLock::new();
+        self.tallies = OnceLock::new();
         self.pointer_reads.clear();
         // (`tags` stays valid: see `tags.rs`.)
         // The meaning checks' reach follows the
@@ -563,10 +571,41 @@ impl Shared {
         self.cap_view = OnceLock::new();
         self.pointer_reads.clear();
         self.drop_cap_index();
+        self.tallies = OnceLock::new();
         self.doc_ids = self.documents().map(TreeNode::id).collect();
         self.checked = checked_documents(&self.tree, &self.doc_ids);
         self.errors = self.tree.error_count();
         self.error_docs = documents_with_error_nodes(&self.tree, &self.doc_ids);
+    }
+
+    /// What the documents before document `index` spend of the alias budgets,
+    /// where the limits make a stream share them: what reading them all, in
+    /// order, would have spent. It is a property of the text, so a document
+    /// has the same budget whatever was read before and however often.
+    /// Nothing is counted for a first document, or under per-document
+    /// limits; otherwise the first call is O(stream), later ones O(1).
+    fn prior(&self, index: Option<usize>) -> Tally {
+        let Some(i) = index.filter(|&i| i > 0) else {
+            return Tally::default();
+        };
+        if !self.settings.get_limits().get_alias_budgets_per_stream() {
+            return Tally::default();
+        }
+        let before = self.tallies.get_or_init(|| {
+            let mut sum = Tally::default();
+            self.doc_ids
+                .iter()
+                .map(|id| {
+                    let before = sum;
+                    if let Ok(doc) = self.tree.get(*id) {
+                        let source = TreeSource::over(&self.tree, doc).with_doc_tags(&self.tags);
+                        sum = sum.plus(crate::construct::expand::tally(source));
+                    }
+                    before
+                })
+                .collect()
+        });
+        before.get(i).copied().unwrap_or_default()
     }
 
     /// Document `i`'s span, read from its node (O(log R)).
@@ -3062,12 +3101,14 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
+        let prior = self.shared.prior(self.index);
         let source = || {
             match doc {
                 Some(d) => TreeSource::over(tree, d),
                 None => TreeSource::new(tree),
             }
             .with_doc_tags(&self.shared.tags)
+            .with_prior(prior)
         };
         let lines = Some(&self.shared.lines);
         // The text (the whole stream's, which spans refer

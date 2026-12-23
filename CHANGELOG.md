@@ -25,7 +25,7 @@ indent what it writes by more than the alias byte budget is now refused.
 
 - `oneyaml_syntax::event::ExpansionBudget`: counts written-out tags, and the
   alias copies a consumer reports, against `Limits::alias_byte_budget` while
-  reading events, for each document. Opt-in: nothing changes for consumers
+  reading events (see 1.4.0 for what a budget covers). Opt-in: nothing changes for consumers
   that do not use it.
 
 ### Changed
@@ -62,9 +62,13 @@ unchanged (Rust 1.85). `oneyaml-syntax` moves to 0.3.0 because it refuses
 input it used to accept. The optional `serde_json` dependency now needs
 1.0.157 or later.
 
-**Upgrading from 1.3.** No public item is removed or changed. Four things to
+**Upgrading from 1.3.** No public item is removed or changed. Five things to
 know:
 
+- **With `Limits::untrusted()`, the documents of a stream now share one alias
+  budget.** A multi-document file that was read can now be refused with `Y2004`
+  or `Y2009`. Nothing changes with the default limits. Details, and which limit
+  to raise, are under *Changed*.
 - **Reading after an edit is fast again.** If your program edits a document
   and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
   take several times as long as 1.2.0, and longer still when patches are
@@ -100,6 +104,34 @@ know:
 - **Inserting a mapping entry at a position.** `NodeMut::insert_entry_at` and
   `insert_entry_at_styled` insert a new entry at an index instead of at the
   end.
+
+### Changed
+
+- **One alias budget for all documents of a stream, under
+  `Limits::untrusted()`.** Until now each document had its own, so what a
+  program that keeps every document could be made to hold grew with the number
+  of documents. Now the node budget is the larger of 100,000 and twice the
+  nodes the stream has given so far, and the byte budget the larger of 8 MiB
+  and twice its bytes so far, for the stream as a whole. Limits made from
+  `untrusted()` with a bound changed share in the same way; limits made from
+  `Limits::new()` or `Limits::default()` count per document, as before, and so
+  does `Compat` unless you give it `untrusted()` limits.
+  `Limits::get_alias_budgets_per_stream` says which of the two a value does.
+
+  This holds for the `Deserializer` iterator, for a `Stream`'s documents read
+  by `to_value` or `deserialize` in any order, and for
+  `oneyaml_syntax::event::ExpansionBudget`. In a `Stream`, a document is
+  charged for those before it in the text, read or not, and reading it again
+  is not charged twice; after an edit, the next read of a later document
+  counts the stream again. Edits and patches keep a byte budget each.
+  A file of one document is read as before (comments before its `---` now
+  count towards its bytes).
+
+  Some honest files are newly refused. For example, 1,000 documents that each
+  use an alias of a five-entry mapping 10 times: 10,000 aliases, 110 nodes a
+  document. Or 100 documents that each repeat a 30 KB text three
+  times through aliases. If your files are like these, raise `Limits::alias_budget` (nodes) or
+  `Limits::alias_byte_budget` (bytes); either now covers the whole stream.
 
 ### Fixed
 

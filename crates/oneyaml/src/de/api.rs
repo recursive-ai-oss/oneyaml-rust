@@ -407,6 +407,11 @@ pub fn from_reader_with<R: Read, T: DeserializeOwned>(
 /// document; documents are read in order, and a document not deserialized
 /// before the next one is requested is skipped.
 ///
+/// The alias budgets are per document, or, with
+/// [`Limits::untrusted()`](crate::Limits::untrusted) and limits made from it,
+/// shared by all documents of the stream, skipped ones included
+/// ([`Limits`](crate::Limits)).
+///
 /// ```
 /// let docs: Vec<i32> = oneyaml::Deserializer::from_str("1\n---\n2\n")
 ///     .map(|doc| serde::Deserialize::deserialize(doc))
