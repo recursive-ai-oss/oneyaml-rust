@@ -74,6 +74,25 @@ pub(crate) fn resolve<'t>(
     let style = if plain { Style::Plain } else { Style::NonPlain };
     r.resolve_scalar(tag.input(), style, value)
         .map_err(|e| resolve_error(e, value, span))
+        .and_then(|resolved| check_content(r, resolved, tag, style, value, span))
+}
+
+/// Checks the content `resolve_tagged_value_content` reads, so that building
+/// a `Value` from it later cannot fail. Apart from [`resolve`] to keep its
+/// stack frame, under every scalar read, small.
+fn check_content<'t>(
+    r: &Resolver,
+    resolved: Resolved<'t>,
+    tag: &Tag<'_>,
+    style: Style,
+    value: &str,
+    span: Span,
+) -> Result<Resolved<'t>, Error> {
+    if let Resolved::Custom(t) = &resolved {
+        r.value_content(tag.value_tag(*t).parts(), style, value)
+            .map_err(|e| resolve_error(e, value, span))?;
+    }
+    Ok(resolved)
 }
 
 /// Resolves a collection's tag.
@@ -108,23 +127,21 @@ pub(crate) fn scalar_value(
     text: Cow<'_, str>,
     tag: &Tag<'_>,
     plain: bool,
-    span: Span,
-) -> Result<Value, Error> {
-    Ok(match resolved {
-        Resolved::Custom(t) => {
-            let tag = tag.value_tag(t);
-            let style = if plain { Style::Plain } else { Style::NonPlain };
-            let content = r
-                .value_content(tag.parts(), style, &text)
-                .map_err(|e| resolve_error(e, &text, span))?;
-            let value = match content {
-                Some(c) => untagged_value(c, text),
-                None => Value::String(text.into_owned()),
-            };
-            Value::Tagged(Box::new(TaggedValue { tag, value }))
-        }
+) -> Value {
+    match resolved {
+        Resolved::Custom(t) => tagged_value(r, tag.value_tag(t), text, plain),
         other => untagged_value(other, text),
-    })
+    }
+}
+
+fn tagged_value(r: &Resolver, tag: crate::value::Tag, text: Cow<'_, str>, plain: bool) -> Value {
+    let style = if plain { Style::Plain } else { Style::NonPlain };
+    // An error here was already returned by `resolve`.
+    let value = match r.value_content(tag.parts(), style, &text).ok().flatten() {
+        Some(c) => untagged_value(c, text),
+        None => Value::String(text.into_owned()),
+    };
+    Value::Tagged(Box::new(TaggedValue { tag, value }))
 }
 
 /// The value of a scalar the schema resolved without a custom tag.

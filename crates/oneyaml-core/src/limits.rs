@@ -259,7 +259,7 @@ impl Limits {
     ///
     /// serde's visitor model recurses once per such level, so this bounds
     /// the native stack: measured at about 1.9 KiB per level in release
-    /// builds and 7.4 KiB in debug builds (`examples/stack_probe.rs` in
+    /// builds and about 13 KiB in debug builds (`examples/stack_probe.rs` in
     /// `oneyaml`; the cost depends on the target type). The defaults (128;
     /// 64 untrusted) fit a 2 MiB thread stack in both. **Before raising it,
     /// make sure the deserializing thread's stack holds `max_typed_depth ×`

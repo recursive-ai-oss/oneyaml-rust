@@ -239,7 +239,7 @@ fn run<'a>(
                     None
                 } else {
                     let r = resolve(&cx.resolver, &tag, plain, &value, span)?;
-                    let v = scalar_value(&cx.resolver, r, value, &tag, plain, span)?;
+                    let v = scalar_value(&cx.resolver, r, value, &tag, plain);
                     Some((Built::Value(v), span, replayed))
                 }
             }

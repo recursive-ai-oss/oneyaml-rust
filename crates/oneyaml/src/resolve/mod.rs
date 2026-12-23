@@ -303,15 +303,21 @@ pub(crate) fn is_local(tag: TagStr<'_>) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Resolver {
     active: Active,
-    merge_keys: bool,
-    /// `Settings::resolve_tagged_variant_content`: the Core schema (with
-    /// this document's 1.1 extensions) that reads a locally tagged plain
-    /// scalar's content in a typed enum; `None` when off.
-    variant_content: Option<Core>,
-    /// `Settings::resolve_tagged_value_content`: the Core schema that reads
-    /// a locally tagged plain scalar's content everywhere; `None` when off.
-    value_content: Option<Core>,
+    /// Which of the flags below are on. One byte, because a `Resolver` is
+    /// copied into the state of every level of a recursive typed read: a
+    /// larger one costs stack at each of them.
+    flags: u8,
+    /// The Core schema (with this document's 1.1 extensions) that reads a
+    /// locally tagged plain scalar's content, under either content flag.
+    content: Core,
 }
+
+const MERGE_KEYS: u8 = 1;
+/// `Settings::resolve_tagged_variant_content`: the content is read in a
+/// typed enum.
+const VARIANT_CONTENT: u8 = 2;
+/// `Settings::resolve_tagged_value_content`: the content is read everywhere.
+const VALUE_CONTENT: u8 = 4;
 
 impl Resolver {
     /// The resolver for `settings`, ignoring any `%YAML` directive.
@@ -347,15 +353,16 @@ impl Resolver {
                 Active::Unsupported
             }
         };
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
         Self {
             active,
-            merge_keys: switch || settings.get_merge_keys(),
-            variant_content: settings
-                .get_resolve_tagged_variant_content()
-                .then_some(Core { ext }),
-            value_content: settings
-                .get_resolve_tagged_value_content()
-                .then_some(Core { ext }),
+            flags: flag(switch || settings.get_merge_keys(), MERGE_KEYS)
+                | flag(
+                    settings.get_resolve_tagged_variant_content(),
+                    VARIANT_CONTENT,
+                )
+                | flag(settings.get_resolve_tagged_value_content(), VALUE_CONTENT),
+            content: Core { ext },
         }
     }
 
@@ -424,7 +431,7 @@ impl Resolver {
     /// instead of inserting a `<<` entry. When off, `<<` is an ordinary
     /// string key and `!!merge` is a custom tag.
     pub(crate) fn is_merge_key(&self, tag: TagInput<'_>, style: Style, text: &str) -> bool {
-        self.merge_keys
+        self.merge_keys()
             && match tag {
                 TagInput::Absent => style == Style::Plain && text == "<<",
                 TagInput::Named(t) => t.is(MERGE_TAG),
@@ -456,9 +463,10 @@ impl Resolver {
         style: Style,
         text: &str,
     ) -> Result<Option<Resolved<'static>>, ResolveError> {
-        match self.variant_content {
-            Some(core) if self.resolves_variant_content(tag, style) => core.plain(text).map(Some),
-            _ => Ok(None),
+        if self.resolves_variant_content(tag, style) {
+            self.content.plain(text).map(Some)
+        } else {
+            Ok(None)
         }
     }
 
@@ -467,13 +475,13 @@ impl Resolver {
     /// plain, the tag is local). No text is read: readers keep this bit and
     /// resolve only when a typed enum reads the content.
     pub(crate) fn resolves_variant_content(&self, tag: TagStr<'_>, style: Style) -> bool {
-        self.variant_content.is_some() && style == Style::Plain && is_local(tag)
+        self.flags & VARIANT_CONTENT != 0 && style == Style::Plain && is_local(tag)
     }
 
     /// Whether `Settings::resolve_tagged_value_content` applies to a scalar
     /// with `tag` and `style`: it is on, the scalar is plain, the tag local.
     pub(crate) fn resolves_value_content(&self, tag: TagStr<'_>, style: Style) -> bool {
-        self.value_content.is_some() && style == Style::Plain && is_local(tag)
+        self.flags & VALUE_CONTENT != 0 && style == Style::Plain && is_local(tag)
     }
 
     /// The meaning of such a scalar's content: the Core schema's resolution
@@ -489,15 +497,30 @@ impl Resolver {
         style: Style,
         text: &str,
     ) -> Result<Option<Resolved<'static>>, ResolveError> {
-        match self.value_content {
-            Some(core) if self.resolves_value_content(tag, style) => core.plain(text).map(Some),
-            _ => Ok(None),
+        if self.resolves_value_content(tag, style) {
+            self.content.plain(text).map(Some)
+        } else {
+            Ok(None)
         }
+    }
+
+    /// Whether either setting reads the content of a scalar with `tag` and
+    /// `style`.
+    pub(crate) fn reads_content(&self, tag: TagStr<'_>, style: Style) -> bool {
+        self.resolves_variant_content(tag, style) || self.resolves_value_content(tag, style)
+    }
+
+    /// Whether a typed enum reads the string a `Value` holds under `tag` as
+    /// a plain scalar: under the variant setting, unless the value setting
+    /// already resolved it when the `Value` was read.
+    pub(crate) fn resolves_held_text(&self, tag: TagStr<'_>) -> bool {
+        self.resolves_variant_content(tag, Style::Plain)
+            && !self.resolves_value_content(tag, Style::Plain)
     }
 
     /// Whether merge keys are on for this document.
     pub(crate) fn merge_keys(&self) -> bool {
-        self.merge_keys
+        self.flags & MERGE_KEYS != 0
     }
 
     /// Whether an untagged scalar certainly resolves to a string, from its

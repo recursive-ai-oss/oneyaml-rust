@@ -545,12 +545,7 @@ impl<'a, 'm, 'de, M: Text<'a, 'de>> ValueDe<'a, 'm, 'de, M> {
                 // Under `resolve_tagged_value_content` a tagged string was
                 // quoted (or is the caller's own): it is text.
                 let resolve = matches!(hint, Hint::Enum(_))
-                    && !self
-                        .resolver
-                        .resolves_value_content(t.tag.parts(), Style::Plain)
-                    && self
-                        .resolver
-                        .resolves_variant_content(t.tag.parts(), Style::Plain);
+                    && self.resolver.resolves_held_text(t.tag.parts());
                 v.visit_enum(TaggedScalar {
                     name,
                     content,

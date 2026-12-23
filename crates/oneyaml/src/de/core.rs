@@ -471,7 +471,7 @@ impl<'de, P: Pull<'de>> Core<'de, P> {
                 Node::Scalar { value, plain, tag } => {
                     let sc = Sc::classify(&self.resolver, tag, plain, value, span)?;
                     let text = sc.value.clone().into_owned();
-                    (scalar_key(&sc)?, text)
+                    (scalar_key(&sc), text)
                 }
                 Node::SeqStart { .. } | Node::MapStart { .. } => {
                     let mut cx = Cx {

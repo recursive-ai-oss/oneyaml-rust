@@ -34,7 +34,7 @@
 //! depth follow the input, so it is bounded separately by
 //! `Limits::max_typed_depth` (128 by default, 64 untrusted): each
 //! collection visited through a typed visitor counts one level, and one
-//! level more is `Y2007`. At ~1.9 KiB per level in release and ~7.4 KiB in
+//! level more is `Y2007`. At ~1.9 KiB per level in release and ~13 KiB in
 //! debug builds, the default fits a 2 MiB thread stack. With
 //! `Limits::unlimited()` there is no bound; that is the caller's explicit
 //! choice.

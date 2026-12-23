@@ -97,9 +97,7 @@ impl<'de> Sc<'de> {
             Resolved::Custom(_) => match &tag {
                 Tag::Named(t) => {
                     let style = if plain { Style::Plain } else { Style::NonPlain };
-                    if r.resolves_variant_content(t.parts(), style)
-                        || r.resolves_value_content(t.parts(), style)
-                    {
+                    if r.reads_content(t.parts(), style) {
                         variant_content = Some(*r);
                     }
                     Kind::Custom(t.clone())
@@ -144,39 +142,50 @@ impl<'de> Sc<'de> {
     }
 
     /// The value this scalar denotes (as `Value` would hold it).
-    pub(crate) fn to_value(&self) -> Result<Value, Error> {
+    pub(crate) fn to_value(&self) -> Value {
         let text = self.value.clone().into_owned();
-        Ok(match &self.kind {
+        match &self.kind {
             Kind::Null => Value::Null,
             Kind::Bool(b) => Value::Bool(*b),
             Kind::Number(n) => Value::Number(n.clone()),
             Kind::Str => Value::String(text),
-            Kind::Custom(t) => {
-                let value = match self.tagged_value_kind(t)? {
-                    Some(Kind::Null) => Value::Null,
-                    Some(Kind::Bool(b)) => Value::Bool(b),
-                    Some(Kind::Number(n)) => Value::Number(n),
-                    _ => Value::String(text),
-                };
-                Value::Tagged(Box::new(crate::value::TaggedValue {
-                    tag: t.value_tag(),
-                    value,
-                }))
-            }
-        })
+            Kind::Custom(t) => Value::Tagged(Box::new(crate::value::TaggedValue {
+                tag: t.value_tag(),
+                value: self.tagged_content(t, text),
+            })),
+        }
+    }
+
+    // The three below are separate functions so that their locals stay out
+    // of the frames of the functions a typed read recurses through.
+
+    /// What a `Value` holds under the tag `tag` of this scalar, `text`.
+    fn tagged_content(&self, tag: &TagText<'_>, text: String) -> Value {
+        match self.tagged_value_kind(tag, self.variant_content.as_ref()) {
+            Some(Kind::Null) => Value::Null,
+            Some(Kind::Bool(b)) => Value::Bool(b),
+            Some(Kind::Number(n)) => Value::Number(n),
+            _ => Value::String(text),
+        }
     }
 
     /// The kind `Settings::resolve_tagged_value_content` gives the content
-    /// of this scalar, tagged `tag`; `None` when it stays a string. Only a
-    /// plain scalar keeps a resolver (see `classify`).
-    fn tagged_value_kind(&self, tag: &TagText<'_>) -> Result<Option<Kind<'static>>, Error> {
-        let Some(r) = &self.variant_content else {
-            return Ok(None);
-        };
-        let resolved = r
-            .value_content(tag.parts(), Style::Plain, &self.value)
-            .map_err(|e| resolve_error(e, &self.value, self.span))?;
-        Ok(resolved.and_then(Kind::plain))
+    /// of this scalar, tagged `tag`; `None` when it stays a string. `r` is
+    /// the resolver a plain scalar keeps (see `classify`).
+    fn tagged_value_kind(&self, tag: &TagText<'_>, r: Option<&Resolver>) -> Option<Kind<'static>> {
+        // An error here was already returned by `resolve`, in `classify`.
+        let resolved = r?.value_content(tag.parts(), Style::Plain, &self.value);
+        resolved.ok().flatten().and_then(Kind::plain)
+    }
+
+    /// Reads the content of the tag as `resolve_tagged_value_content` says:
+    /// that way for every consumer, and a string target still gets the text.
+    fn read_tagged_content(&mut self, tag: &TagText<'_>, r: Option<&Resolver>) {
+        if let Some(kind) = self.tagged_value_kind(tag, r) {
+            self.kind = kind;
+            self.lenient = true;
+            self.variant_content = None;
+        }
     }
 
     fn unexpected(&self) -> Unexpected<'_> {
@@ -581,10 +590,6 @@ impl<'de> de::EnumAccess<'de> for TaggedScalar<'de> {
         self,
         seed: S,
     ) -> Result<(S::Value, Self::Variant), Error> {
-        let resolved = match &self.sc.kind {
-            Kind::Custom(t) => self.sc.tagged_value_kind(t)?,
-            _ => None,
-        };
         let Sc {
             kind,
             value,
@@ -614,20 +619,20 @@ impl<'de> de::EnumAccess<'de> for TaggedScalar<'de> {
         // opt-in departure from the defaults): then a newtype variant reads it
         // as the plain scalar it was written as
         // (`ScalarContent::newtype_variant_seed`).
-        // `resolve_tagged_value_content` reads it that way for every
-        // consumer, and a string target still gets the text.
-        let read = resolved.is_some();
-        let content = Sc {
-            kind: resolved.unwrap_or(Kind::Str),
+        let mut content = Sc {
+            kind: Kind::Str,
             value,
-            lenient: read,
+            lenient: false,
             yaml11_hint: false,
-            variant_content: variant_content.filter(|_| self.typed_enum && !read),
+            variant_content: variant_content.filter(|_| self.typed_enum),
             span,
             depth,
             max,
             memo,
         };
+        if let Some(t) = &tag {
+            content.read_tagged_content(t, variant_content.as_ref());
+        }
         Ok((variant, ScalarContent { sc: content, tag }))
     }
 }
@@ -742,7 +747,7 @@ impl<'de> de::Deserializer<'de> for ScalarDe<'de> {
         v: V,
     ) -> Result<V::Value, Error> {
         if name == crate::value::VALUE_MAGIC {
-            return crate::value::hand_off(self.0.to_value()?, v);
+            return crate::value::hand_off(self.0.to_value(), v);
         }
         let span = self.0.span;
         self.0.visit(Hint::Newtype, v).map_err(|e| e.at(span))

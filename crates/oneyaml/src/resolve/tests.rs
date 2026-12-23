@@ -818,9 +818,10 @@ fn settings_conflicts() {
 fn unsupported_schema_reports_internal() {
     let r = Resolver {
         active: Active::Unsupported,
-        merge_keys: false,
-        variant_content: None,
-        value_content: None,
+        flags: 0,
+        content: Core {
+            ext: Ext::default(),
+        },
     };
     for tag in [
         TagInput::Absent,
@@ -939,4 +940,14 @@ fn variant_content_is_core_for_local_plain_scalars_only() {
         json.variant_content(TagStr::from("!S"), Style::Plain, "hello"),
         Ok(Some(Resolved::Str))
     );
+}
+
+/// A recursive typed read keeps copies of the resolver in the stack frames of
+/// every level, so each byte here costs many bytes of stack per level (a
+/// debug build on a small thread stack overflows first). Pack new settings
+/// into `flags`.
+#[test]
+fn the_resolver_stays_small() {
+    assert!(std::mem::size_of::<Resolver>() <= 12);
+    assert!(std::mem::size_of::<Option<Resolver>>() <= 12);
 }
