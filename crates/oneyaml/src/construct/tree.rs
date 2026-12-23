@@ -15,8 +15,9 @@
 //! the parser's feed yield identical events, spans included, on the whole
 //! corpus.
 
-use super::budget::Tally;
+use super::budget::{Prior, Used};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use oneyaml_core::{Diagnostic, Severity, Span};
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree, Walk, WalkEvent};
@@ -44,8 +45,9 @@ pub(crate) struct TreeSource<'a> {
     done: bool,
     /// Each distinct tag resolved once.
     tags: TagCache<'a>,
-    /// [`Source::prior`].
-    prior: Tally,
+    /// [`Source::prior`], and where [`Source::counted`] goes.
+    prior: Prior,
+    counted: Option<&'a Cell<Used>>,
 }
 
 /// A warning the replay will meet: its element's preorder index, its
@@ -162,7 +164,8 @@ impl<'a> TreeSource<'a> {
             end: tree.source().len(),
             done: false,
             tags: TagCache::default(),
-            prior: Tally::default(),
+            prior: Prior::default(),
+            counted: None,
         }
     }
 
@@ -173,9 +176,11 @@ impl<'a> TreeSource<'a> {
         self
     }
 
-    /// What the documents before the one read spend of shared budgets.
-    pub(crate) fn with_prior(mut self, prior: Tally) -> Self {
+    /// A read of one document of a stream whose documents share the alias
+    /// budgets: what the others count, and where to report this read's count.
+    pub(crate) fn sharing(mut self, prior: Prior, counted: &'a Cell<Used>) -> Self {
         self.prior = prior;
+        self.counted = Some(counted);
         self
     }
 
@@ -433,8 +438,14 @@ impl<'a> Replay<'a> {
 }
 
 impl<'a> Source<'a> for TreeSource<'a> {
-    fn prior(&self) -> Tally {
+    fn prior(&self) -> Prior {
         self.prior
+    }
+
+    fn counted(&self, used: Used) {
+        if let Some(c) = self.counted {
+            c.set(used);
+        }
     }
 
     fn replay_last(&self) -> Option<Replay<'a>> {
@@ -512,9 +523,9 @@ pub(crate) struct NodeSource<'a> {
 }
 
 impl<'a> NodeSource<'a> {
-    /// As [`TreeSource::with_prior`].
-    pub(crate) fn with_prior(mut self, prior: Tally) -> Self {
-        self.inner = self.inner.with_prior(prior);
+    /// As [`TreeSource::sharing`].
+    pub(crate) fn sharing(mut self, prior: Prior, counted: &'a Cell<Used>) -> Self {
+        self.inner = self.inner.sharing(prior, counted);
         self
     }
 
@@ -592,8 +603,12 @@ impl<'a> Source<'a> for NodeSource<'a> {
         Ok(out)
     }
 
-    fn prior(&self) -> Tally {
+    fn prior(&self) -> Prior {
         self.inner.prior
+    }
+
+    fn counted(&self, used: Used) {
+        self.inner.counted(used);
     }
 
     fn nodes_before(&mut self) -> Option<usize> {

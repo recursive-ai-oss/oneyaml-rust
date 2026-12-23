@@ -1,9 +1,17 @@
 //! The alias budgets of a stream: shared by its documents under
 //! `Limits::untrusted()` and limits made from it, per document otherwise.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
-use oneyaml::{Deserializer, Error, Limits, Settings, Stream, Value, code, path};
+use oneyaml::{
+    Deserializer, Error, Limits, MergePatch, Patch, PatchErrorKind, Settings, Stream, Value, code,
+    path,
+};
 use serde::Deserialize;
 
 fn untrusted() -> Settings {
@@ -35,14 +43,13 @@ fn iterate(src: &str, settings: &Settings) -> (usize, Option<Error>) {
 /// The documents of a parsed stream that are refused, read one by one in the
 /// order given.
 fn refused(stream: &Stream, order: impl Iterator<Item = usize>) -> Vec<usize> {
-    let mut refused: Vec<usize> = order
+    order
         .filter(|&i| stream.document(i).unwrap().to_value().is_err())
-        .collect();
-    refused.sort_unstable();
-    refused
+        .collect()
 }
 
-/// Every way of reading `src` refuses the same documents from the same one on.
+/// The iterator and a `Stream` read in order refuse the same document first;
+/// read backwards, a `Stream` reads as many.
 fn first_refused(src: &str, settings: &Settings, code: oneyaml::Code) -> usize {
     let (read, error) = iterate(src, settings);
     assert_eq!(error.expect("refused").code(), code);
@@ -50,22 +57,20 @@ fn first_refused(src: &str, settings: &Settings, code: oneyaml::Code) -> usize {
     let stream = Stream::parse_with(src, settings).unwrap();
     let len = stream.len();
     let forwards = refused(&stream, 0..len);
-    let backwards = refused(&stream, (0..len).rev());
-    assert_eq!(forwards, backwards);
     assert_eq!(forwards.first(), Some(&read));
-    // Reading a document that fits again and again costs nothing more.
-    for _ in 0..50 {
-        stream
-            .document(read.saturating_sub(1))
-            .unwrap()
-            .to_value()
-            .unwrap();
-    }
+    // What was read is read again at no further cost; what was refused still
+    // is, by every way of reading.
+    assert_eq!(refused(&stream, 0..len), forwards);
     let doc = stream.document(read).unwrap();
     assert_eq!(doc.to_value().unwrap_err().code(), code);
     assert_eq!(doc.deserialize::<Value>().unwrap_err().code(), code);
     let root = doc.root().unwrap();
     assert_eq!(root.deserialize::<Value>().unwrap_err().code(), code);
+
+    let backwards = Stream::parse_with(src, settings).unwrap();
+    let refused_backwards = refused(&backwards, (0..len).rev());
+    assert_eq!(refused_backwards.len(), forwards.len());
+    assert!(!refused_backwards.contains(&len.saturating_sub(1)));
     read
 }
 
@@ -182,23 +187,59 @@ fn a_document_that_expands_nothing_is_read_after_a_spent_budget() {
     stream.document(200).unwrap().to_value().unwrap();
 }
 
+/// The stream's total is what each document counts at most, so reading again,
+/// in any way, adds nothing.
 #[test]
-fn an_edit_of_an_earlier_document_is_counted() {
-    let mut stream = Stream::parse_with(many(99), &untrusted()).unwrap();
-    let last = |s: &Stream| s.document(98).unwrap().to_value().map(drop);
-    assert!(last(&stream).is_err());
-    // A document obtained before the edit keeps what it read.
-    let before = stream.document(98).unwrap();
-    let mut first = stream.document_mut(0).unwrap();
-    first.set_path(path!["b"], 1).unwrap();
-    last(&stream).unwrap();
-    assert!(before.to_value().is_err());
+fn an_honest_stream_is_read_any_number_of_times() {
+    // 20 documents of 4,080 nodes from aliases: 81,600 of 100,000.
+    let doc = format!("---\na: &a [{}]\nb: [{}]\n", list("1", 50), list("*a", 80));
+    let stream = Stream::parse_with(doc.repeat(20), &untrusted()).unwrap();
+    let copy = stream.clone();
+    for i in 0..1_000 {
+        let n = i % stream.len();
+        let d = stream.document(n).unwrap();
+        match i % 3 {
+            0 => drop(d.to_value().unwrap()),
+            1 => drop(d.deserialize::<Value>().unwrap()),
+            _ => drop(
+                d.get_path(path!["b"])
+                    .unwrap()
+                    .deserialize::<Value>()
+                    .unwrap(),
+            ),
+        }
+        copy.document(n).unwrap().to_value().unwrap();
+    }
+    // A clone and a document obtained from it count in the same total.
+    let held = copy.document(3).unwrap().clone();
+    for _ in 0..100 {
+        held.to_value().unwrap();
+    }
 }
 
 #[test]
-fn an_edit_does_not_depend_on_what_earlier_documents_spend() {
+fn reading_again_after_an_edit_adds_nothing() {
+    let mut stream = Stream::parse_with(many(98), &untrusted()).unwrap();
+    assert!(refused(&stream, 0..98).is_empty());
+    for i in 0..98 {
+        let mut doc = stream.document_mut(i).unwrap();
+        doc.set_path(path!["c"], 1).unwrap();
+        doc.to_value().unwrap();
+    }
+    // A shortened text keeps what was granted.
+    stream
+        .document_mut(0)
+        .unwrap()
+        .set_path(path!["b"], 1)
+        .unwrap();
+    assert!(refused(&stream, 0..98).is_empty());
+}
+
+#[test]
+fn an_edit_does_not_depend_on_what_other_documents_count() {
     let mut stream = Stream::parse_with(many(200), &untrusted()).unwrap();
     let text = stream.to_string();
+    assert!(!refused(&stream, 0..199).is_empty());
     let mut doc = stream.document_mut(199).unwrap();
     // An equal value changes no byte, though a read of this document is
     // refused.
@@ -207,6 +248,72 @@ fn an_edit_does_not_depend_on_what_earlier_documents_spend() {
     let same = vec![1u32; 50];
     doc.node_mut(id).unwrap().set(&same).unwrap();
     assert_eq!(stream.to_string(), text);
+}
+
+fn copy_patch(times: usize) -> Patch {
+    let ops: Vec<String> = (0..times)
+        .map(|i| format!(r#"{{"op": "copy", "from": "/text", "path": "/k{i}"}}"#))
+        .collect();
+    Patch::from_json(&format!("[{}]", ops.join(","))).unwrap()
+}
+
+#[test]
+fn patches_count_each_documents_largest() {
+    // A patch of 3 copies counts 3 x 3 x 100,000 bytes of the 8 MiB.
+    let src = format!("---\ntext: {}\n", "x".repeat(100_000)).repeat(20);
+    let limits = Limits::untrusted().alias_byte_budget(8 << 20);
+    let mut stream = Stream::parse_with(src, &Settings::new().limits(limits)).unwrap();
+    for _ in 0..50 {
+        let held = stream.clone();
+        stream.apply_patch(0, &copy_patch(3)).unwrap();
+        stream = held;
+    }
+    let mut patched = 1;
+    let refusal = loop {
+        match stream.apply_patch(patched, &copy_patch(3)) {
+            Ok(()) => patched += 1,
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(patched, (8 << 20) / 900_000);
+    assert_eq!(refusal.kind(), PatchErrorKind::Limit);
+    let message = refusal.to_string();
+    assert!(message.contains("all documents of the stream"), "{message}");
+    // Nothing changed, and the documents already counted can be patched as
+    // much again.
+    let doc = stream.document(patched).unwrap();
+    assert!(doc.get_path(path!["k0"]).is_none());
+    stream.apply_patch(1, &copy_patch(3)).unwrap();
+    let merge = MergePatch::from_json(r#"{"added": 1}"#).unwrap();
+    stream.apply_merge_patch(patched, &merge).unwrap();
+    // Per document under the default settings.
+    let src = format!("---\ntext: {}\n", "x".repeat(100_000)).repeat(20);
+    let limits = Limits::new().alias_byte_budget(1 << 20);
+    let mut stream = Stream::parse_with(src, &Settings::new().limits(limits)).unwrap();
+    for i in 0..20 {
+        stream.apply_patch(i, &copy_patch(3)).unwrap();
+    }
+}
+
+/// Readers on several threads never count more than the budget between them.
+#[test]
+fn threads_share_one_total() {
+    let stream = Stream::parse_with(many(200), &untrusted()).unwrap();
+    let read: usize = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                let stream = &stream;
+                scope.spawn(move || {
+                    (t..200)
+                        .step_by(4)
+                        .filter(|&i| stream.document(i).unwrap().to_value().is_ok())
+                        .count()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert_eq!(read, 100_000 / 1_020);
 }
 
 /// A per-node read never refuses what the whole read accepts, when the nodes

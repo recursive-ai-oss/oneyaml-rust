@@ -118,14 +118,14 @@ know:
   does `Compat` unless you give it `untrusted()` limits.
   `Limits::get_alias_budgets_per_stream` says which of the two a value does.
 
-  This holds for the `Deserializer` iterator, for a `Stream`'s documents read
-  by `to_value` or `deserialize` in any order, and for
-  `oneyaml_syntax::event::ExpansionBudget`. In a `Stream`, a document is
-  charged for those before it in the text, read or not, and reading it again
-  is not charged twice; after an edit, the next read of a later document
-  counts the stream again. Edits and patches keep a byte budget each.
-  A file of one document is read as before (comments before its `---` now
-  count towards its bytes).
+  This holds for the `Deserializer` iterator, for a `Stream`'s documents, and
+  for `oneyaml_syntax::event::ExpansionBudget`. In a `Stream`, each document
+  counts the most that any one read or patch of it has counted, and the total
+  is the sum of those: reading a document again, or a clone of the stream,
+  adds nothing, and a document never read costs nothing. The budget there is
+  for the nodes and bytes of the whole parsed stream. Single edits are not
+  reads and keep a byte budget each. A file of one document is read as before
+  (the iterator now counts comments before its `---` towards its bytes).
 
   Some honest files are newly refused. For example, 1,000 documents that each
   use an alias of a five-entry mapping 10 times: 10,000 aliases, 110 nodes a

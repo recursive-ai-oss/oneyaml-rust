@@ -38,23 +38,23 @@ use oneyaml_core::{Limits, Span, code};
 use crate::de::scalar::VariantMemo;
 use crate::error::Error;
 
-/// What the documents of a stream before the one being read spend of the
-/// budgets they share: own nodes, expanded nodes, and expansion bytes.
-#[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct Tally {
-    pub(crate) own: usize,
-    pub(crate) expanded: usize,
+/// What one read or patch counts against the alias budgets: nodes produced by
+/// expansion and bytes.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Used {
+    pub(crate) nodes: usize,
     pub(crate) bytes: usize,
 }
 
-impl Tally {
-    pub(crate) fn plus(self, o: Tally) -> Tally {
-        Tally {
-            own: self.own.saturating_add(o.own),
-            expanded: self.expanded.saturating_add(o.expanded),
-            bytes: self.bytes.saturating_add(o.bytes),
-        }
-    }
+/// For a read of one document of a parsed stream whose documents share the
+/// budgets; all zero for any other read.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Prior {
+    /// What the other documents count.
+    pub(crate) used: Used,
+    /// The nodes and bytes of the whole stream, which the budgets grow with.
+    pub(crate) stream_nodes: usize,
+    pub(crate) stream_bytes: usize,
 }
 
 /// What the parts of one read share: the byte meter (the expander charges
@@ -107,7 +107,7 @@ impl ByteMeter {
         self.spent.get()
     }
 
-    /// Bytes spent by the documents before the one about to be read.
+    /// Bytes other documents of the stream count.
     pub(crate) fn add_spent(&self, bytes: usize) {
         self.spent.set(self.spent.get().saturating_add(bytes));
     }
@@ -175,16 +175,22 @@ pub(crate) fn alias_byte_budget_exceeded(
 }
 
 /// The same limit reached by the indentation an edit or patch would write.
-pub(crate) fn indentation_budget_exceeded(budget: usize, input: usize, span: Span) -> Error {
+pub(crate) fn indentation_budget_exceeded(
+    budget: usize,
+    input: usize,
+    span: Span,
+    shared: bool,
+) -> Error {
+    let what = if shared { "stream" } else { "document" };
     Error::new(
         code::ALIAS_BYTE_BUDGET_EXCEEDED,
         format!(
             "indenting the written text takes more than what is left of {budget} bytes \
-             (for a document of {input} bytes)"
+             (for a {what} of {input} bytes)"
         ),
         Some(span),
     )
-    .with_help(help(budget, scope(false)))
+    .with_help(help(budget, scope(shared)))
 }
 
 /// What a budget covers, for messages.

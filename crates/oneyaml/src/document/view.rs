@@ -7,6 +7,7 @@
 //! alias), merge keys through an explicit stack.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use oneyaml_core::{Diagnostic, Path, Span};
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind};
@@ -15,7 +16,7 @@ use super::key::{self, AsKey, KeyArg};
 use super::lookup::KeyKind;
 use super::path_arg::{self, IntoPath};
 use super::{Document, EditError, NodeId};
-use crate::construct::budget::Tally;
+use crate::construct::budget::{Prior, Used};
 use crate::construct::scalar::{is_merge_key, resolve, scalar_value};
 use crate::construct::tree::yaml11_of;
 use crate::error::Error;
@@ -263,16 +264,22 @@ impl<'d> NodeRef<'d> {
     /// *below this node* and the span in the document's text, limit
     /// errors, and errors inside the node or the anchors it reaches.
     pub fn deserialize<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
-        self.read_after(self.doc.shared.prior(self.doc.index))
+        self.doc
+            .shared
+            .counted(self.doc.index, |prior, used| self.read_after(prior, used))
     }
 
-    /// [`NodeRef::deserialize`] for an edit's or patch's own use: each has
-    /// budgets of its own, whatever the documents before this one spend.
+    /// [`NodeRef::deserialize`] for an edit's or patch's own use, which is
+    /// not counted against the budgets a stream shares.
     pub(super) fn deserialize_alone<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
-        self.read_after(Tally::default())
+        self.read_after(Prior::default(), &Cell::default())
     }
 
-    fn read_after<T: serde::de::DeserializeOwned>(self, prior: Tally) -> Result<T, Error> {
+    fn read_after<T: serde::de::DeserializeOwned>(
+        self,
+        prior: Prior,
+        used: &Cell<Used>,
+    ) -> Result<T, Error> {
         let doc = self.doc;
         if let Some(e) = doc.shared.pre_error(doc.index) {
             return Err(e);
@@ -287,18 +294,19 @@ impl<'d> NodeRef<'d> {
         // The own nodes before the node (the whole read's count at
         // it), from the document's cached position list: O(log n).
         let before = move || document.map_or(0, |d| doc.nodes_before(d, node));
-        // (The expander adds `prior` itself.)
-        let stream_before = move || before().saturating_add(prior.own);
+        // The budget grows with at least the whole stream's nodes where it
+        // is shared.
+        let shared_before = move || before().max(prior.stream_nodes);
         let source = || {
             crate::construct::tree::NodeSource::new(
                 tree,
                 node,
                 Box::new(before),
                 yaml11,
-                self.outside_anchors(&stream_before),
+                self.outside_anchors(&shared_before),
                 &doc.shared.tags,
             )
-            .with_prior(prior)
+            .sharing(prior, used)
         };
         let lines = Some(&doc.shared.lines);
         // Warnings are discarded: at most 16 built.

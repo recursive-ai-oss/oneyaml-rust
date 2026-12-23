@@ -175,7 +175,9 @@ fn push_token(out: &mut String, token: &str) {
 /// Merges `patch` into `doc`. The caller makes the whole of it atomic.
 pub(super) fn apply_merge(doc: &mut Document, patch: &Value) -> Result<(), PatchError> {
     check_shape(doc, patch)?;
-    apply_merge_in(doc, &mut Run::new(doc), patch)
+    let mut run = Run::new(doc);
+    apply_merge_in(doc, &mut run, patch)?;
+    run.admit(doc)
 }
 
 /// [`apply_merge`] with the run given, so a test can look at what it counted.

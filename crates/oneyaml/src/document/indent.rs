@@ -24,6 +24,8 @@ pub(super) struct Allowance {
     pub(super) input: usize,
     /// Whether what is written must be known, not only that it fits.
     pub(super) summed: bool,
+    /// Whether the budget is the one a stream's documents share.
+    pub(super) shared: bool,
 }
 
 impl Allowance {
@@ -32,14 +34,16 @@ impl Allowance {
         room: usize::MAX,
         input: 0,
         summed: false,
+        shared: false,
     };
 }
 
-/// The state of a patch's budget on its document.
+/// The state of a patch's budget on its document: the budget, what is left of
+/// it, and whether a stream's documents share it.
 #[derive(Default)]
 pub(super) struct Meter {
     /// The budget of the running patch and what is left of it.
-    pub(super) patch: Option<(usize, usize)>,
+    pub(super) patch: Option<(usize, usize, bool)>,
     /// What the latest rendering wrote, during a patch. (Atomic only so
     /// that a shared document stays `Sync`.)
     written: AtomicUsize,
@@ -77,5 +81,7 @@ pub(super) fn over_budget(e: &EditError) -> bool {
 
 /// The refusal of indentation past the budget, at `at`.
 pub(super) fn refuse(a: Allowance, at: Span) -> EditError {
-    EditError::rejected(&indentation_budget_exceeded(a.budget, a.input, at))
+    EditError::rejected(&indentation_budget_exceeded(
+        a.budget, a.input, at, a.shared,
+    ))
 }

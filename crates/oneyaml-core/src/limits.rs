@@ -32,14 +32,13 @@
 ///
 /// * **[`Limits::untrusted()`]**, and every copy of it with bounds changed:
 ///   all documents of one stream share one node budget and one byte budget,
-///   each `max(factor × what the stream has given so far, floor)`. It does
-///   not matter how the documents are read: by the
-///   `oneyaml::Deserializer` iterator, or from an `oneyaml::Stream` in any
-///   order. A read of a `Stream`'s document is charged for the documents
-///   before it in the text, whether or not they were read; reading the same
-///   document again is not charged again. A document that expands nothing is
-///   never refused. Edits and patches are not reads: each keeps its own
-///   byte budget.
+///   each `max(factor × what the stream has given, floor)`. The
+///   `oneyaml::Deserializer` iterator and `ExpansionBudget` count everything
+///   in order, against what they have read so far. A parsed `oneyaml::Stream`
+///   has been given whole: each of its documents counts the most that any one
+///   read or patch of it has counted, and the total is the sum of those, so
+///   reading a document again adds nothing. Single edits are not reads: each
+///   keeps its own byte budget.
 /// * **[`Limits::default()`]** and [`Limits::new()`]: each document has its
 ///   own budgets, so reading a whole stream expands at most the sum of its
 ///   documents' budgets. A program that keeps every document of a file it

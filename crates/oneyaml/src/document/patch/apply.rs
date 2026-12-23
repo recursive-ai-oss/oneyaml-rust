@@ -3,6 +3,7 @@
 use super::locate::{Loc, locate, merged_error};
 use super::textindex::Texts;
 use super::{PatchError, PatchErrorKind, PatchOp, Pointer};
+use crate::construct::budget::Prior;
 use crate::document::{Document, EditError, NodeId};
 use crate::value::Value;
 
@@ -13,6 +14,9 @@ use crate::value::Value;
 pub(super) struct Run {
     budget: Option<usize>,
     copied: usize,
+    /// Where the documents of a stream share the budget: this document, and
+    /// what the stream was when the patch began.
+    stream: Option<(usize, Prior)>,
     max_document: usize,
     /// The key indexes of the mappings the patch looks at.
     pub(super) texts: Texts,
@@ -30,9 +34,12 @@ impl Run {
     pub(super) fn new(doc: &Document) -> Self {
         let limits = doc.settings().get_limits();
         let len = document_len(doc);
+        let stream = doc.shared_budget();
+        let input = stream.map_or(len, |(_, p)| p.stream_bytes);
         Self {
-            budget: limits.get_alias_byte_budget(len),
+            budget: limits.get_alias_byte_budget(input),
             copied: 0,
+            stream,
             max_document: limits.get_max_document_size(),
             texts: Texts::new(doc),
         }
@@ -48,24 +55,49 @@ impl Run {
             .copied
             .saturating_add(bytes.saturating_mul(COPY_WEIGHT));
         match self.budget {
-            Some(budget) if self.copied > budget => Err(PatchError::new(
-                PatchErrorKind::Limit,
-                format!(
-                    "the patch copies too much: more than {budget} bytes of budget \
+            Some(budget) if self.copied > 0 && self.copied > self.left(budget, 0) => {
+                Err(PatchError::new(
+                    PatchErrorKind::Limit,
+                    format!(
+                        "the patch copies too much: more than {budget} bytes of budget \
                      (Limits::alias_byte_budget), counting each copied byte {COPY_WEIGHT} times \
-                     and aliases written out as copied"
-                ),
-            )),
+                     and aliases written out as copied{}",
+                        if self.stream.is_some() {
+                            "; the budget is for all documents of the stream together"
+                        } else {
+                            ""
+                        }
+                    ),
+                ))
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// What `budget` leaves after the other documents and `copied`.
+    fn left(&self, budget: usize, copied: usize) -> usize {
+        let others = self.stream.map_or(0, |(_, p)| p.used.bytes);
+        budget.saturating_sub(others).saturating_sub(copied)
+    }
+
+    /// Counts the finished patch against the budget its stream shares.
+    pub(super) fn admit(&self, doc: &Document) -> Result<(), PatchError> {
+        match self.stream {
+            Some((index, prior)) => doc.admit_patch(index, prior, self.copied),
+            None => Ok(()),
         }
     }
 
     /// Gives the next edit of `doc` what is left of the budget, for the
     /// indentation it writes.
     pub(super) fn arm(&self, doc: &mut Document) {
-        doc.indent.patch = self
-            .budget
-            .map(|budget| (budget, budget.saturating_sub(self.copied)));
+        doc.indent.patch = self.budget.map(|budget| {
+            (
+                budget,
+                self.left(budget, self.copied),
+                self.stream.is_some(),
+            )
+        });
         doc.indent.take();
     }
 
@@ -127,7 +159,9 @@ impl From<EditError> for PatchError {
 
 /// Applies `ops` in order to `doc`. The caller makes the whole of it atomic.
 pub(super) fn apply_ops(doc: &mut Document, ops: &[PatchOp]) -> Result<(), PatchError> {
-    apply_ops_in(doc, &mut Run::new(doc), ops)
+    let mut run = Run::new(doc);
+    apply_ops_in(doc, &mut run, ops)?;
+    run.admit(doc)
 }
 
 /// [`apply_ops`] with the run given, so a test can look at what it counted.

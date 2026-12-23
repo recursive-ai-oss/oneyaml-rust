@@ -1374,10 +1374,10 @@ impl Document {
     /// The indentation the edit in hand may write.
     pub(super) fn allowance(&self) -> Allowance {
         let input = self.span().len();
-        let (budget, room, summed) = match self.indent.patch {
-            Some((budget, room)) => (budget, room, true),
+        let (budget, room, summed, shared) = match self.indent.patch {
+            Some((budget, room, shared)) => (budget, room, true, shared),
             None => match self.settings().get_limits().get_alias_byte_budget(input) {
-                Some(budget) => (budget, budget, false),
+                Some(budget) => (budget, budget, false, false),
                 None => return Allowance::UNBOUNDED,
             },
         };
@@ -1386,6 +1386,7 @@ impl Document {
             room,
             input,
             summed,
+            shared,
         }
     }
 
@@ -7540,19 +7541,25 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
-        let prior = self.shared.prior(self.index);
-        let source = || {
-            match doc {
-                Some(d) => crate::construct::tree::TreeSource::over(tree, d),
-                None => crate::construct::tree::TreeSource::new(tree),
-            }
-            .with_doc_tags(&self.shared.tags)
-            .with_prior(prior)
-        };
-        let lines = Some(&self.shared.lines);
-        // The text is read only to locate an error.
-        // Warnings are discarded: at most 16 built.
-        crate::de::read_discarding::<_, T>(source, || self.shared.text(), self.settings(), lines)
+        self.shared.counted(self.index, |prior, used| {
+            let source = || {
+                match doc {
+                    Some(d) => crate::construct::tree::TreeSource::over(tree, d),
+                    None => crate::construct::tree::TreeSource::new(tree),
+                }
+                .with_doc_tags(&self.shared.tags)
+                .sharing(prior, used)
+            };
+            let lines = Some(&self.shared.lines);
+            // The text is read only to locate an error.
+            // Warnings are discarded: at most 16 built.
+            crate::de::read_discarding::<_, T>(
+                source,
+                || self.shared.text(),
+                self.settings(),
+                lines,
+            )
+        })
     }
 }
 

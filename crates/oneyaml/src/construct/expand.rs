@@ -20,10 +20,10 @@
 //! only grow, so checking early is never looser than checking at the end.
 //! Both counts restart at each document start, so the budget is per
 //! document; where the limits say the documents of a stream share it
-//! (`Limits::get_alias_budgets_per_stream`), they never restart, and a source
-//! that reads one document of a stream starts them at what the documents
-//! before it spend ([`Source::prior`]), which [`tally`] counts without
-//! replaying anything.
+//! (`Limits::get_alias_budgets_per_stream`), a read of a whole stream never
+//! restarts them, and a read of one document of a parsed stream starts from
+//! what the other documents count ([`Source::prior`]) and reports what it
+//! counted ([`Source::counted`]).
 //! The bytes expansion materialises are metered the same way, against
 //! `Limits::get_alias_byte_budget` ([`super::budget`]).
 //!
@@ -45,7 +45,7 @@ use std::collections::HashMap;
 
 use oneyaml_core::{Limits, Span, code};
 
-use super::budget::{ReadShared, SharedRead, Tally, scope};
+use super::budget::{Prior, ReadShared, SharedRead, Used, scope};
 use super::{Ev, Node, Source, Tag};
 use crate::error::Error;
 
@@ -202,25 +202,6 @@ pub(crate) fn recursive_alias(name: &str, span: Span) -> Error {
     )
 }
 
-/// What one document, read alone from `source`, spends of the budgets the
-/// documents of its stream share. Linear in the document: aliases are added up
-/// from the sizes of their anchors, never replayed. A document that cannot be
-/// read to its end counts up to there.
-pub(crate) fn tally<'a, S: Source<'a>>(source: S) -> Tally {
-    let mut e = Expander::new(source, &Limits::unlimited());
-    e.counting = true;
-    while let Ok(ev) = e.next() {
-        if matches!(ev.node, Node::StreamEnd) {
-            break;
-        }
-    }
-    Tally {
-        own: e.own_nodes,
-        expanded: e.expanded,
-        bytes: e.shared.meter.spent(),
-    }
-}
-
 /// Expands aliases from a [`Source`]; the events it yields never contain
 /// `Alias` nodes or anchors.
 pub(crate) struct Expander<'a, S> {
@@ -244,8 +225,8 @@ pub(crate) struct Expander<'a, S> {
     last_end: usize,
     /// [`Source::nodes_before`], once asked (per document).
     nodes_before: Option<usize>,
-    /// Only count what a read would spend ([`tally`]).
-    counting: bool,
+    /// [`Source::prior`] of the document being read.
+    prior: Prior,
     /// The byte budget (shared with the read's variant naming).
     shared: SharedRead,
     /// Where the current document starts in the source.
@@ -272,7 +253,7 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
             peeked: None,
             last_end: 0,
             nodes_before: None,
-            counting: false,
+            prior: Prior::default(),
             shared: ReadShared::new(limits),
             base: 0,
             preloaded: 0,
@@ -386,10 +367,10 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
                 // byte budget scales with the stream read so far. `prior`
                 // is zero except for a source of one document, which gives
                 // one `DocStart`.
-                let prior = self.src.prior();
-                self.own_nodes = self.own_nodes.saturating_add(prior.own);
-                self.expanded = self.expanded.saturating_add(prior.expanded);
-                self.shared.meter.add_spent(prior.bytes);
+                self.prior = self.src.prior();
+                self.expanded = self.expanded.saturating_add(self.prior.used.nodes);
+                self.shared.meter.add_spent(self.prior.used.bytes);
+                self.shared.meter.read_to(self.prior.stream_bytes);
                 self.base = 0;
             } else {
                 // The alias budget is per document, like the anchors it
@@ -411,14 +392,20 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
         self.shared
             .meter
             .read_to(ev.span.end.saturating_sub(self.base));
+        if matches!(ev.node, Node::DocEnd) && self.limits.get_alias_budgets_per_stream() {
+            self.src.counted(Used {
+                nodes: self.expanded.saturating_sub(self.prior.used.nodes),
+                bytes: self
+                    .shared
+                    .meter
+                    .spent()
+                    .saturating_sub(self.prior.used.bytes),
+            });
+        }
         if ev.starts_node() {
             self.own_nodes = self.own_nodes.saturating_add(1);
         }
         if let Node::Alias { name } = ev.node {
-            if self.counting {
-                self.count_alias(name, ev.span)?;
-                return Ok(ev);
-            }
             let target = self.resolve_alias(name, ev.span)?;
             self.tape_alias(target, ev.span);
             self.push_replay(target, ev.span, false)?;
@@ -429,22 +416,6 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
         ev.anchor = None;
         self.track_depth(&ev)?;
         Ok(ev)
-    }
-
-    /// Adds what replaying an alias would spend, without replaying it
-    /// ([`tally`]). An alias to nothing spends nothing: the read that
-    /// meets it fails there.
-    fn count_alias(&mut self, name: &str, span: Span) -> Result<(), Error> {
-        let Ok(target) = self.resolve_alias(name, span) else {
-            return Ok(());
-        };
-        self.tape_alias(target, span);
-        let size = self
-            .anchors
-            .get(target)
-            .map_or_else(Size::default, |a| a.size);
-        self.expanded = self.expanded.saturating_add(size.nodes);
-        self.shared.meter.charge(size.bytes, Some(span))
     }
 
     /// Tapes an alias to `target` if a recording is open: the recording
@@ -577,7 +548,8 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
 
     /// Whether `total` expanded nodes fit the node budget here.
     fn check_nodes(&mut self, total: usize, span: Span) -> Result<(), Error> {
-        let Some(budget) = self.limits.get_alias_budget(self.own_nodes) else {
+        let given = self.prior.stream_nodes;
+        let Some(budget) = self.limits.get_alias_budget(self.own_nodes.max(given)) else {
             return Ok(());
         };
         if total <= budget {
@@ -594,7 +566,8 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
         }
         let own = self
             .own_nodes
-            .saturating_add(self.nodes_before.unwrap_or(0));
+            .saturating_add(self.nodes_before.unwrap_or(0))
+            .max(given);
         match self.limits.get_alias_budget(own) {
             Some(budget) if total > budget => {
                 Err(alias_budget_exceeded(&self.limits, budget, own, Some(span)))
@@ -653,18 +626,6 @@ mod tests {
 
     fn untrusted() -> Settings {
         Settings::new().limits(Limits::untrusted())
-    }
-
-    #[test]
-    fn counting_a_document_replays_nothing() {
-        use crate::construct::tree::TreeSource;
-        let src = "a: &a [x, yy]\nb: &b [*a, *a]\nc: [*b, *b]\n";
-        let tree = oneyaml_syntax::tree::SyntaxTree::parse(src);
-        let before = REPLAYED.with(std::cell::Cell::get);
-        let t = tally(TreeSource::new(&tree));
-        assert_eq!(REPLAYED.with(std::cell::Cell::get), before);
-        // Two replays of `a` (3 nodes, 3 bytes), two of `b` (7 nodes, 6).
-        assert_eq!((t.expanded, t.bytes), (20, 18));
     }
 
     #[test]
