@@ -22,7 +22,9 @@
 ///
 /// The alias budgets bound what `Value` and serde reads materialise by
 /// expanding aliases (nodes, and bytes beyond the input; see
-/// [`Limits::alias_byte_budget`]). They are counted per document and
+/// [`Limits::alias_byte_budget`]), and the byte budget also bounds what
+/// patches copy and the spaces that edits indent new text with. For reads
+/// they are counted per document and
 /// incrementally from the document's start, so a read of one node never
 /// refuses what the whole document's read accepts. Each document of a
 /// stream has its own budgets: reading a whole stream expands at most the
@@ -192,8 +194,8 @@ impl Limits {
     /// A fixed alias **byte** budget: at most `bytes` bytes may
     /// be materialised by alias expansion beyond the input.
     ///
-    /// Counted per document, incrementally, by `Value` and serde reads only
-    /// (never by `Document`, which expands nothing):
+    /// Counted per document, incrementally, by `Value` and serde reads
+    /// (parsing a `Document` expands nothing):
     ///
     /// * every scalar value, key, and tag that alias expansion copies
     ///   (merge keys through aliases included), in full;
@@ -203,6 +205,15 @@ impl Limits {
     /// * the text of a `%TAG` tag joined into an enum variant name that
     ///   names no variant of the target (`#[serde(other)]`, hand-written
     ///   visitors).
+    ///
+    /// `Document` edits and patches are held to it too. The spaces that
+    /// indent the text an edit writes (new or copied values, removed entries
+    /// put back, comment lines added with `set_leading`) count, because a
+    /// short value written deep in a document can be many times its size.
+    /// One edit has the whole budget, for a document of its length then; the
+    /// operations of a patch share one budget, with the text the patch copies.
+    /// Indentation of text that was already in the document and only moves
+    /// with an edit is not counted, and nor is what serializing writes.
     ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
     /// Independent of [`Limits::alias_budget`], which counts nodes.

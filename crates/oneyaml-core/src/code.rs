@@ -413,7 +413,8 @@ pub const JSON_DEPTH_EXCEEDED: Code = Code(2008);
 /// Alias expansion materialised more bytes than `Limits::alias_byte_budget`
 /// allows: scalar text, keys, and tags copied by expansion (merge keys
 /// through aliases included), each tag use's `%TAG` prefix, and `%TAG` tags
-/// joined into enum variant names; `Value` and serde only.
+/// joined into enum variant names, in `Value` and serde reads. Also what a
+/// patch copies, and the indentation an edit or patch would write.
 /// Error.
 pub const ALIAS_BYTE_BUDGET_EXCEEDED: Code = Code(2009);
 /// More diagnostics than `Limits::max_diagnostics` were found: the list

@@ -15,6 +15,39 @@ MSRV change is always announced here (the MSRV policy is in the
 Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 [migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.4.0/docs/migrating-from-serde-yaml.md).
 
+## 1.4.1
+
+**Upgrading from 1.4.0.** No public item is removed or changed. Output bytes
+of accepted edits are the same. One thing to know: an edit or patch that would
+indent what it writes by more than the alias byte budget is now refused.
+
+### Changed
+
+- The spaces that indent what an edit or patch writes now count against
+  `Limits::alias_byte_budget`. By default that is the larger of 10 times the
+  document's length and 64 MiB; with `Limits::untrusted()`, the larger of 2
+  times and 8 MiB. This covers the values that edits, patches and merge patches
+  write or copy, removed entries put back, and comment lines added with
+  `set_leading`. One edit has the whole budget; the operations of a patch share
+  one, together with the bytes the patch copies.
+
+  Past it the edit returns `Y2009` before the text is built, the document stays
+  as it was, and a patch changes nothing (`PatchErrorKind::Limit`). It takes a
+  large value written deep: under `untrusted()`, more than 8 MiB of spaces is,
+  for example, 100,000 one-line items at 42 levels of two-space nesting. If you
+  need such an edit, raise `Limits::alias_byte_budget`.
+
+  Not counted: indentation of text already in the document that only moves with
+  an edit, and what serializing a value (`to_string`) writes.
+
+### Fixed
+
+- An edit whose new text would take the document past
+  `Limits::max_document_size` is refused without first building all of that
+  text. It is the same `Y2002`; the span it points at may differ, and a value
+  that is both too long and impossible to write may now report `Y2002` instead
+  of `Y3015`.
+
 ## 1.4.0 — 2026-12-23
 
 `oneyaml` 1.4.0, `oneyaml-core` 1.4.0, `oneyaml-syntax` 0.3.0. MSRV
