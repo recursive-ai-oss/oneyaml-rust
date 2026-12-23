@@ -55,7 +55,7 @@ use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree};
 #[cfg(test)]
 use crate::construct::Node as Ev;
 use crate::construct::Source;
-use crate::construct::budget::{Prior, Used};
+use crate::construct::budget::{Prior, Sharing, Used};
 use crate::construct::settings::read_diagnostics;
 use crate::construct::tree::TreeSource;
 use crate::error::Error;
@@ -116,6 +116,12 @@ enum Mode {
     Recovering { single: bool },
 }
 
+/// The guard of one of the budget counts. Every change to them is complete or
+/// not made, so one left by a panicking thread is as good as any.
+fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// What the documents of one parse share (its `std`-only caches: see the
 /// module docs).
 struct Shared {
@@ -170,8 +176,12 @@ struct Shared {
     /// most `u32::MAX` elements (`Y2006`).
     node_events: OnceLock<Vec<u32>>,
     /// What the documents count against the alias budgets a stream shares.
-    /// Copies made on write and clones count in the same one.
-    ledger: Arc<std::sync::Mutex<ledger::Ledger>>,
+    /// Copies made on write and clones count in the same one. Only where
+    /// the limits share them and there is more than one document.
+    ledger: Option<Arc<std::sync::Mutex<ledger::Ledger>>>,
+    /// The nodes of each document, counted when a shared node budget first
+    /// needs their total, and again for those edited since.
+    node_counts: std::sync::Mutex<Option<Box<ledger::NodeCounts>>>,
     /// The resolved `%TAG`-prefixed tags, for node reads:
     /// built on the first read that needs them, kept across edits (they
     /// cannot change them, see `tags.rs`), rebuilt for a copy.
@@ -365,7 +375,8 @@ impl Shared {
             lines: self.lines.clone(),
             // An edit follows the copy and would drop it (O(1) instead).
             node_events: OnceLock::new(),
-            ledger: Arc::clone(&self.ledger),
+            ledger: self.ledger.clone(),
+            node_counts: std::sync::Mutex::new(self.node_counts().clone()),
             tags: tags::DocTags::new(),
             nl: self.nl,
             mode: self.mode,
@@ -452,6 +463,7 @@ impl Shared {
             .map(|(_, d)| d.into_owned())
             .collect();
         let nl = line_break_of(tree.source());
+        let shares = doc_ids.len() > 1 && settings.get_limits().get_alias_budgets_per_stream();
         Self {
             tree,
             settings: settings.clone(),
@@ -466,7 +478,8 @@ impl Shared {
             anchors: OnceLock::new(),
             lines: OnceLock::new(),
             node_events: OnceLock::new(),
-            ledger: Arc::default(),
+            ledger: shares.then(Arc::default),
+            node_counts: std::sync::Mutex::new(None),
             tags: tags::DocTags::new(),
             nl,
             mode: Mode::Strict { single: true },
@@ -571,68 +584,97 @@ impl Shared {
         self.cap_view = OnceLock::new();
         self.pointer_reads.clear();
         self.drop_cap_index();
+        self.node_counts = std::sync::Mutex::new(None);
         self.doc_ids = self.documents().map(TreeNode::id).collect();
         self.checked = checked_documents(&self.tree, &self.doc_ids);
         self.errors = self.tree.error_count();
         self.error_docs = documents_with_error_nodes(&self.tree, &self.doc_ids);
     }
 
-    /// The document a read or patch of `index` is counted for, when the
-    /// limits make the documents of a stream share the alias budgets and
-    /// there is more than one.
-    fn shares(&self, index: Option<usize>) -> Option<usize> {
-        index.filter(|_| {
-            self.doc_ids.len() > 1 && self.settings.get_limits().get_alias_budgets_per_stream()
-        })
+    /// The document a read or patch of `index` is counted for, and the
+    /// ledger it is counted in, when the limits make the documents of a
+    /// stream share the alias budgets and there is more than one.
+    fn shares(&self, index: Option<usize>) -> Option<(usize, &std::sync::Mutex<ledger::Ledger>)> {
+        Some((index?, self.ledger.as_deref()?))
     }
 
-    /// What the other documents count, and the size of the stream. The first
-    /// call on an edit state is O(stream), later ones O(log documents).
-    fn prior(&self, doc: usize) -> Prior {
-        let now = ledger::Given {
-            nodes: self.node_events().len(),
-            bytes: self.tree.root().span().end,
-        };
-        let mut ledger = self.ledger();
-        let given = ledger.given(now);
+    /// What the other documents count, and the bytes of the stream.
+    /// O(log documents).
+    fn prior(&self, doc: usize, ledger: &std::sync::Mutex<ledger::Ledger>) -> Prior {
+        let bytes = self.tree.root().span().end;
+        let mut ledger = locked(ledger);
         Prior {
             used: ledger.others(doc),
-            stream_nodes: given.nodes,
-            stream_bytes: given.bytes,
+            stream_bytes: ledger.bytes(bytes),
         }
     }
 
-    fn ledger(&self) -> std::sync::MutexGuard<'_, ledger::Ledger> {
-        // Every change to a ledger is complete or not made, so one left by
-        // a panicking thread is as good as any.
-        self.ledger
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn node_counts(&self) -> std::sync::MutexGuard<'_, Option<Box<ledger::NodeCounts>>> {
+        locked(&self.node_counts)
+    }
+
+    /// The nodes of the stream, which a shared node budget grows with (never
+    /// less than it was given before). The first call is O(stream); after
+    /// edits, the next one costs the edited documents.
+    fn stream_nodes(&self) -> usize {
+        let total = {
+            let mut counts = self.node_counts();
+            let count = |i: usize| {
+                let doc = self.doc_ids.get(i).and_then(|id| self.tree.get(*id).ok());
+                let n = doc.map_or(0, |d| {
+                    d.descendants()
+                        .filter(|n| crate::construct::tree::is_node_event(n.kind()))
+                        .count()
+                });
+                #[cfg(test)]
+                tests::count_nodes_counted(n);
+                n
+            };
+            match counts.as_mut() {
+                Some(c) => c.total(count),
+                None => {
+                    let c = ledger::NodeCounts::new(self.doc_ids.len(), count);
+                    counts.insert(Box::new(c)).total(|_| 0)
+                }
+            }
+        };
+        match &self.ledger {
+            Some(l) => locked(l).nodes(total),
+            None => total,
+        }
     }
 
     /// Counts what a read or patch of `doc`, begun at `prior`, has counted.
-    fn admit(&self, doc: usize, prior: Prior, used: Used) -> Result<(), Error> {
+    fn admit(
+        &self,
+        (doc, ledger): (usize, &std::sync::Mutex<ledger::Ledger>),
+        prior: Prior,
+        used: Used,
+    ) -> Result<(), Error> {
         let limits = self.settings.get_limits();
-        let budget = Used {
-            nodes: limits
-                .get_alias_budget(prior.stream_nodes)
-                .unwrap_or(usize::MAX),
+        let mut budget = Used {
+            nodes: limits.get_alias_budget(0).unwrap_or(usize::MAX),
             bytes: limits
                 .get_alias_byte_budget(prior.stream_bytes)
                 .unwrap_or(usize::MAX),
         };
-        let refused = self.ledger().admit(doc, used, budget);
-        // Reached only when other threads counted while this one read.
+        let mut own = 0;
+        let mut refused = locked(ledger).admit(doc, used, budget);
+        // The stream's nodes are counted only past the floor.
+        if refused == Err(ledger::Exceeded::Nodes) {
+            own = self.stream_nodes();
+            budget.nodes = limits.get_alias_budget(own).unwrap_or(usize::MAX);
+            refused = locked(ledger).admit(doc, used, budget);
+        }
+        // Reached only when other threads counted while this one read, or
+        // by a patch.
         refused.map_err(|e| {
             match e {
-                ledger::Exceeded::Nodes => crate::construct::expand::alias_budget_exceeded(
-                    limits,
-                    budget.nodes,
-                    prior.stream_nodes,
-                    None,
-                ),
+                ledger::Exceeded::Nodes => {
+                    crate::construct::expand::alias_budget_exceeded(true, budget.nodes, own, None)
+                }
                 ledger::Exceeded::Bytes => crate::construct::budget::alias_byte_budget_exceeded(
-                    limits,
+                    true,
                     budget.bytes,
                     prior.stream_bytes,
                     None,
@@ -647,16 +689,38 @@ impl Shared {
     fn counted<T>(
         &self,
         index: Option<usize>,
-        read: impl FnOnce(Prior, &Cell<Used>) -> Result<T, Error>,
+        read: impl FnOnce(Option<Sharing<'_>>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let used = Cell::new(Used::default());
-        let Some(doc) = self.shares(index) else {
-            return read(Prior::default(), &used);
+        let Some(shares) = self.shares(index) else {
+            return read(None);
         };
-        let prior = self.prior(doc);
-        let value = read(prior, &used)?;
-        self.admit(doc, prior, used.get())?;
+        let prior = self.prior(shares.0, shares.1);
+        let used = Cell::new(Used::default());
+        let stream_nodes = || self.stream_nodes();
+        let value = read(Some(Sharing {
+            prior,
+            stream_nodes: &stream_nodes,
+            counted: &used,
+        }))?;
+        self.admit(shares, prior, used.get())?;
         Ok(value)
+    }
+
+    /// [`check_unexpanded`](crate::de::check_unexpanded), given at least the
+    /// budgets a read of any of these documents can have: where the limits
+    /// share them, those of the whole stream.
+    fn check<'de>(
+        &self,
+        events: &mut TreeSource<'de>,
+        single: bool,
+        recover: bool,
+    ) -> crate::de::Unexpanded {
+        let nodes = || self.stream_nodes();
+        let limits = self.settings.get_limits();
+        let stream = limits
+            .get_alias_budgets_per_stream()
+            .then(|| (&nodes as &dyn Fn() -> usize, self.tree.root().span().end));
+        crate::de::check_unexpanded(events, &self.settings, single, recover, stream)
     }
 
     /// The preorder positions of the tree's nodes (as the expander counts
@@ -808,12 +872,12 @@ impl Shared {
         let mut out = Vec::new();
         let found = match self.mode {
             Mode::Strict { single } => {
-                let found = crate::de::check_unexpanded(&mut events, &self.settings, single, false);
+                let found = self.check(&mut events, single, false);
                 out.extend(found.errors.first().map(|e| e.diagnostic().clone()));
                 found
             }
             Mode::Recovering { single } => {
-                let found = crate::de::check_unexpanded(&mut events, &self.settings, false, true);
+                let found = self.check(&mut events, false, true);
                 out.extend(found.errors.iter().map(|e| e.diagnostic().clone()));
                 if single {
                     out.extend(self.multiple_documents());
@@ -925,6 +989,12 @@ impl Shared {
 
     /// After an accepted edit of document `i`: its count is stale.
     fn mark_edited(&mut self, i: usize) {
+        match self.node_counts.get_mut() {
+            Ok(Some(counts)) => counts.mark(i),
+            Ok(None) => {}
+            // Left half updated by a panic: count again.
+            Err(_) => self.node_counts = std::sync::Mutex::new(None),
+        }
         if let Ok(c) = self.counts.get_mut() {
             if c.docs.contains_key(&i) {
                 c.stale.insert(i);
@@ -1310,7 +1380,7 @@ impl Shared {
         }
         let mut events = TreeSource::over(&self.tree, doc);
         let recover = matches!(self.mode, Mode::Recovering { .. });
-        let found = crate::de::check_unexpanded(&mut events, &self.settings, false, recover);
+        let found = self.check(&mut events, false, recover);
         let mut out = found.warnings;
         if recover {
             out.extend(found.errors.iter().map(|e| e.diagnostic().clone()));
@@ -1674,7 +1744,7 @@ impl Shared {
             return Err(e);
         }
         let mut events = TreeSource::new(&self.tree);
-        let found = crate::de::check_unexpanded(&mut events, &self.settings, single, false);
+        let found = self.check(&mut events, single, false);
         match found.errors.into_iter().next() {
             Some(e) => {
                 // The tree's skeletons before the error are
@@ -1700,7 +1770,7 @@ impl Shared {
     /// more were found than kept.
     fn recovering_check(&self) -> Found {
         let mut events = TreeSource::new(&self.tree);
-        let found = crate::de::check_unexpanded(&mut events, &self.settings, false, true);
+        let found = self.check(&mut events, false, true);
         let mut out = found.warnings;
         out.extend(found.errors.iter().map(|e| e.diagnostic().clone()));
         Found {
@@ -3167,18 +3237,20 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
-        self.shared.counted(self.index, |prior, used| {
+        self.shared.counted(self.index, |sharing| {
             let source = || {
                 match doc {
                     Some(d) => TreeSource::over(tree, d),
                     None => TreeSource::new(tree),
                 }
                 .with_doc_tags(&self.shared.tags)
-                .sharing(prior, used)
+                .sharing(sharing)
             };
             let lines = Some(&self.shared.lines);
             // The text (the whole stream's, which spans refer
             // to) is read only to locate an error: a read is O(this document).
+            // (A shared node budget passed its floor also needs the
+            // stream's nodes: O(stream) once, then the documents edited.)
             // Warnings discarded: at most 16 built.
             crate::de::read_discarding::<_, Value>(source, || self.shared.text(), settings, lines)
         })
@@ -3251,15 +3323,18 @@ impl Document {
     /// For a patch to this document, where its stream shares the alias
     /// budgets: the document and what the stream is now.
     fn shared_budget(&self) -> Option<(usize, Prior)> {
-        let doc = self.shared.shares(self.index)?;
-        Some((doc, self.shared.prior(doc)))
+        let (doc, ledger) = self.shared.shares(self.index)?;
+        Some((doc, self.shared.prior(doc, ledger)))
     }
 
     /// Counts the `bytes` a patch of document `doc` copied.
     fn admit_patch(&self, doc: usize, prior: Prior, bytes: usize) -> Result<(), patch::PatchError> {
+        let Some(shares) = self.shared.shares(Some(doc)) else {
+            return Ok(());
+        };
         let used = Used { nodes: 0, bytes };
         self.shared
-            .admit(doc, prior, used)
+            .admit(shares, prior, used)
             .map_err(|e| patch::PatchError::new(patch::PatchErrorKind::Limit, e.to_string()))
     }
 

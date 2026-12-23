@@ -373,3 +373,99 @@ fn the_changelog_examples() {
     first_refused(&src, &untrusted(), code::ALIAS_BYTE_BUDGET_EXCEEDED);
     assert_eq!(iterate(&src, &Settings::new()).0, 100);
 }
+
+/// A document that, past its own budget of 100,000 nodes, uses anchored
+/// lists as keys and then repeats one of those keys written out.
+fn duplicate_past_its_own_budget() -> String {
+    let big = list("1", 1_000);
+    let uses = "- {? *a : 1}\n".repeat(110);
+    format!("---\na: &a [{big}]\nm:\n{uses}- {{? *a : 1, ? [{big}] : 2}}\n")
+}
+
+/// Strict parsing reports what any read would: a later or earlier large
+/// document raises the budget of a read, and of the check with it.
+#[test]
+fn strict_parsing_agrees_with_reads_on_duplicate_keys() {
+    let keys = duplicate_past_its_own_budget();
+    let large = format!("---\n[{}]\n", list("1", 200_000));
+    for src in [large.clone() + &keys, keys.clone() + &large] {
+        let e = Stream::parse_with(src.as_str(), &untrusted()).unwrap_err();
+        assert_eq!(e.code(), code::DUPLICATE_KEY);
+        let stream = Stream::parse_recovering_with(src.as_str(), &untrusted());
+        let stream = stream.value();
+        assert!(stream.has_errors());
+    }
+    // Among small documents the read is refused at its own budget, and the
+    // check, which never copies more, reports nothing.
+    let small = "---\n[1]\n".to_owned();
+    for src in [small.clone() + &keys, keys.clone() + &small] {
+        let stream = Stream::parse_with(src.as_str(), &untrusted()).unwrap();
+        let refused: Vec<_> = (0..2)
+            .filter_map(|i| stream.document(i).unwrap().to_value().err())
+            .map(|e| e.code())
+            .collect();
+        assert_eq!(refused, [code::ALIAS_BUDGET_EXCEEDED]);
+    }
+    // An edit that shortens the large document keeps what was granted, for
+    // the check as for the reads.
+    let src = large + &keys.replace("? [", "? [2,");
+    let mut stream = Stream::parse_with(src, &untrusted()).unwrap();
+    stream.document(1).unwrap().to_value().unwrap();
+    let mut first = stream.document_mut(0).unwrap();
+    first.set_root(1).unwrap();
+    assert!(!stream.has_errors(), "{:?}", stream.diagnostics());
+    stream.document(1).unwrap().to_value().unwrap();
+}
+
+/// The same for bytes, which grow with the stream's text.
+#[test]
+fn strict_parsing_agrees_with_reads_on_duplicate_keys_by_bytes() {
+    let limits = Limits::untrusted().alias_byte_budget_ratio(2, 1_000);
+    let settings = Settings::new().limits(limits);
+    let long = "x".repeat(1_000);
+    let uses = "- {? *a : 1}\n".repeat(20);
+    let keys = format!("---\na: &a [{long}]\nm:\n{uses}- {{? *a : 1, ? [{long}] : 2}}\n");
+    let large = format!("---\n{}\n", "y".repeat(40_000));
+    let comment = format!("# {}\n", "y".repeat(40_000));
+    // The last: one document, whose read measures from the stream's start.
+    for src in [
+        large.clone() + &keys,
+        keys.clone() + &large,
+        comment + &keys,
+    ] {
+        let e = Stream::parse_with(src.as_str(), &settings).unwrap_err();
+        assert_eq!(e.code(), code::DUPLICATE_KEY);
+    }
+}
+
+#[test]
+fn node_reads_alone_use_up_the_total() {
+    let stream = Stream::parse_with(many(200), &untrusted()).unwrap();
+    let read = |i: usize| {
+        let doc = stream.document(i).unwrap();
+        doc.get_path(path!["b"]).unwrap().deserialize::<Value>()
+    };
+    // A node read of `b` counts the 1,020 nodes of its aliases.
+    let fit = 100_000 / 1_020;
+    let refused: Vec<usize> = (0..200).filter(|&i| read(i).is_err()).collect();
+    assert_eq!(refused, (fit..200).collect::<Vec<_>>());
+    read(0).unwrap();
+    let e = stream.document(fit).unwrap().to_value().unwrap_err();
+    assert_eq!(e.code(), code::ALIAS_BUDGET_EXCEEDED);
+}
+
+/// A patch reads a value with its document's own budget, and says so.
+#[test]
+fn an_edits_own_read_is_its_documents() {
+    let src = format!(
+        "{}---\na: &a {}\nb: [{}]\n",
+        "---\nx: 1\n".repeat(3),
+        "y".repeat(1_000),
+        list("*a", 200)
+    );
+    let limits = Limits::untrusted().alias_byte_budget(100_000);
+    let mut stream = Stream::parse_with(src, &Settings::new().limits(limits)).unwrap();
+    let test = Patch::from_json(r#"[{"op": "test", "path": "/b", "value": 1}]"#).unwrap();
+    let message = stream.apply_patch(3, &test).unwrap_err().to_string();
+    assert!(message.contains("of the document)"), "{message}");
+}

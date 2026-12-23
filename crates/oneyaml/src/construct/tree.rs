@@ -15,9 +15,8 @@
 //! the parser's feed yield identical events, spans included, on the whole
 //! corpus.
 
-use super::budget::{Prior, Used};
+use super::budget::{Prior, Sharing, Used};
 use std::borrow::Cow;
-use std::cell::Cell;
 
 use oneyaml_core::{Diagnostic, Severity, Span};
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree, Walk, WalkEvent};
@@ -45,9 +44,10 @@ pub(crate) struct TreeSource<'a> {
     done: bool,
     /// Each distinct tag resolved once.
     tags: TagCache<'a>,
-    /// [`Source::prior`], and where [`Source::counted`] goes.
-    prior: Prior,
-    counted: Option<&'a Cell<Used>>,
+    /// [`Source::prior`] and the rest of a read that counts for its stream.
+    sharing: Option<Sharing<'a>>,
+    /// [`Source::alone`].
+    alone: bool,
 }
 
 /// A warning the replay will meet: its element's preorder index, its
@@ -164,8 +164,8 @@ impl<'a> TreeSource<'a> {
             end: tree.source().len(),
             done: false,
             tags: TagCache::default(),
-            prior: Prior::default(),
-            counted: None,
+            sharing: None,
+            alone: false,
         }
     }
 
@@ -177,10 +177,9 @@ impl<'a> TreeSource<'a> {
     }
 
     /// A read of one document of a stream whose documents share the alias
-    /// budgets: what the others count, and where to report this read's count.
-    pub(crate) fn sharing(mut self, prior: Prior, counted: &'a Cell<Used>) -> Self {
-        self.prior = prior;
-        self.counted = Some(counted);
+    /// budgets (`None`: any other read).
+    pub(crate) fn sharing(mut self, sharing: Option<Sharing<'a>>) -> Self {
+        self.sharing = sharing;
         self
     }
 
@@ -439,12 +438,20 @@ impl<'a> Replay<'a> {
 
 impl<'a> Source<'a> for TreeSource<'a> {
     fn prior(&self) -> Prior {
-        self.prior
+        self.sharing.map_or_else(Prior::default, |s| s.prior)
+    }
+
+    fn stream_nodes(&self) -> Option<usize> {
+        self.sharing.map(|s| (s.stream_nodes)())
+    }
+
+    fn alone(&self) -> bool {
+        self.alone
     }
 
     fn counted(&self, used: Used) {
-        if let Some(c) = self.counted {
-            c.set(used);
+        if let Some(s) = self.sharing {
+            s.counted.set(used);
         }
     }
 
@@ -523,9 +530,10 @@ pub(crate) struct NodeSource<'a> {
 }
 
 impl<'a> NodeSource<'a> {
-    /// As [`TreeSource::sharing`].
-    pub(crate) fn sharing(mut self, prior: Prior, counted: &'a Cell<Used>) -> Self {
-        self.inner = self.inner.sharing(prior, counted);
+    /// As [`TreeSource::sharing`], and [`Source::alone`].
+    pub(crate) fn sharing(mut self, sharing: Option<Sharing<'a>>, alone: bool) -> Self {
+        self.inner = self.inner.sharing(sharing);
+        self.inner.alone = alone;
         self
     }
 
@@ -604,7 +612,15 @@ impl<'a> Source<'a> for NodeSource<'a> {
     }
 
     fn prior(&self) -> Prior {
-        self.inner.prior
+        self.inner.prior()
+    }
+
+    fn stream_nodes(&self) -> Option<usize> {
+        self.inner.stream_nodes()
+    }
+
+    fn alone(&self) -> bool {
+        self.inner.alone
     }
 
     fn counted(&self, used: Used) {

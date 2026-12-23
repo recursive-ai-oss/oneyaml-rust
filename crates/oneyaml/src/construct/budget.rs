@@ -52,9 +52,20 @@ pub(crate) struct Used {
 pub(crate) struct Prior {
     /// What the other documents count.
     pub(crate) used: Used,
-    /// The nodes and bytes of the whole stream, which the budgets grow with.
-    pub(crate) stream_nodes: usize,
+    /// The bytes of the whole stream, which the byte budget grows with.
     pub(crate) stream_bytes: usize,
+}
+
+/// What such a read is given, and where it reports.
+#[derive(Clone, Copy)]
+pub(crate) struct Sharing<'a> {
+    pub(crate) prior: Prior,
+    /// The nodes of the whole stream, which the node budget grows with:
+    /// asked only when a read passes the budget for its own nodes, so that
+    /// counting them costs nothing below it.
+    pub(crate) stream_nodes: &'a dyn Fn() -> usize,
+    /// What this read counted.
+    pub(crate) counted: &'a Cell<Used>,
 }
 
 /// What the parts of one read share: the byte meter (the expander charges
@@ -69,9 +80,12 @@ pub(crate) struct ReadShared {
 pub(crate) type SharedRead = Rc<ReadShared>;
 
 impl ReadShared {
-    pub(crate) fn new(limits: &Limits) -> SharedRead {
+    /// `shared`: the read counts for a stream, not for one document alone.
+    pub(crate) fn new(limits: &Limits, shared: bool) -> SharedRead {
+        let mut meter = ByteMeter::new(limits);
+        meter.shared = shared;
         Rc::new(Self {
-            meter: ByteMeter::new(limits),
+            meter,
             variants: RefCell::default(),
         })
     }
@@ -81,6 +95,8 @@ impl ReadShared {
 #[derive(Debug)]
 pub(crate) struct ByteMeter {
     limits: Limits,
+    /// The budget is the one a stream's documents share (for messages).
+    shared: bool,
     /// Bytes charged in the current document.
     spent: Cell<usize>,
     /// Bytes of the current document read so far (what the budget scales
@@ -92,6 +108,7 @@ impl ByteMeter {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self {
             limits: limits.clone(),
+            shared: limits.get_alias_budgets_per_stream(),
             spent: Cell::new(0),
             input: Cell::new(0),
         }
@@ -132,7 +149,7 @@ impl ByteMeter {
     pub(crate) fn check(&self, bytes: usize, span: Option<Span>) -> Result<(), Error> {
         match self.budget() {
             Some(budget) if self.spent.get().saturating_add(bytes) > budget => Err(
-                alias_byte_budget_exceeded(&self.limits, budget, self.input.get(), span),
+                alias_byte_budget_exceeded(self.shared, budget, self.input.get(), span),
             ),
             _ => Ok(()),
         }
@@ -155,12 +172,11 @@ impl ByteMeter {
 
 /// The `Y2009` limit error (the help names the setting).
 pub(crate) fn alias_byte_budget_exceeded(
-    limits: &Limits,
+    shared: bool,
     budget: usize,
     input: usize,
     span: Option<Span>,
 ) -> Error {
-    let shared = limits.get_alias_budgets_per_stream();
     let what = if shared { "stream" } else { "document" };
     Error::new(
         code::ALIAS_BYTE_BUDGET_EXCEEDED,

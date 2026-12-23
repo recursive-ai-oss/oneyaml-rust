@@ -36,6 +36,7 @@
 //! for `Document`'s strict parse (no alias expansion).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use oneyaml_core::{Diagnostic, DuplicateKeys, Settings, Span};
@@ -420,9 +421,18 @@ impl<'de> Defs<'_, 'de> {
 /// that read is within its budget, and past it that read has refused
 /// (`Y2004`). Scalar bytes are metered the same way against the alias
 /// byte budget (`Y2009`). An alias over a budget keeps its anchor's opaque
-/// identity: never a false duplicate.
-struct AliasMeter {
+/// identity: never a false duplicate. Where a stream shares the budgets,
+/// each document has here those of the whole stream, the most any read of
+/// it can have.
+struct AliasMeter<'s> {
     limits: oneyaml_core::Limits,
+    /// Where the limits make the documents of a stream share the budgets:
+    /// the nodes and bytes of the whole stream. A read of a later document
+    /// has the budget for those, so the check must have it too, or a read
+    /// would copy, and compare, keys that this check left opaque.
+    stream: Option<(&'s dyn Fn() -> usize, usize)>,
+    /// The first of those, once asked.
+    stream_nodes: Cell<Option<usize>>,
     /// Own nodes of the document so far.
     own: usize,
     /// Bytes of the document read so far, and where it starts.
@@ -433,10 +443,12 @@ struct AliasMeter {
     bytes: usize,
 }
 
-impl AliasMeter {
-    fn new(limits: &oneyaml_core::Limits) -> Self {
+impl<'s> AliasMeter<'s> {
+    fn new(limits: &oneyaml_core::Limits, stream: Option<(&'s dyn Fn() -> usize, usize)>) -> Self {
         Self {
             limits: limits.clone(),
+            stream,
+            stream_nodes: Cell::new(None),
             own: 0,
             input: 0,
             start: 0,
@@ -461,13 +473,19 @@ impl AliasMeter {
 
     /// Nodes and scalar bytes that may still be built or copied.
     fn left(&self) -> (usize, usize) {
+        let (mut own, mut input) = (self.own, self.input);
+        if let Some((nodes, bytes)) = self.stream {
+            let all = self.stream_nodes.get().unwrap_or_else(nodes);
+            self.stream_nodes.set(Some(all));
+            (own, input) = (own.max(all), input.max(bytes));
+        }
         let nodes = self
             .limits
-            .get_alias_budget(self.own)
+            .get_alias_budget(own)
             .map_or(usize::MAX, |b| b.saturating_sub(self.spent));
         let bytes = self
             .limits
-            .get_alias_byte_budget(self.input)
+            .get_alias_byte_budget(input)
             .map_or(usize::MAX, |b| b.saturating_sub(self.bytes));
         (nodes, bytes)
     }
@@ -524,7 +542,7 @@ struct Walker<'de, 'w> {
     /// Anchors defined so far (opaque collection identities).
     serial: usize,
     /// The copy budget of alias keys (unexpanded checking).
-    copies: AliasMeter,
+    copies: AliasMeter<'w>,
     /// The replay of the node whose event is being stepped, when it is
     /// anchored (unexpanded checking of a tree).
     replay: Option<Replay<'de>>,
@@ -1363,7 +1381,7 @@ pub(crate) fn plan<'de>(
             inline: false,
             anchors: None,
             serial: 0,
-            copies: AliasMeter::new(&oneyaml_core::Limits::default()),
+            copies: AliasMeter::new(&oneyaml_core::Limits::default(), None),
             replay: None,
             tree: None,
             history: HashMap::new(),
@@ -1623,7 +1641,7 @@ impl<'de> MergeSources<'de> {
             inline: false,
             anchors: None,
             serial: 0,
-            copies: AliasMeter::new(&oneyaml_core::Limits::default()),
+            copies: AliasMeter::new(&oneyaml_core::Limits::default(), None),
             replay: None,
             tree: None,
             history: HashMap::new(),
@@ -1684,7 +1702,7 @@ impl<'de> MergeSources<'de> {
             inline: false,
             anchors: None,
             serial: 0,
-            copies: AliasMeter::new(&oneyaml_core::Limits::default()),
+            copies: AliasMeter::new(&oneyaml_core::Limits::default(), None),
             replay: None,
             tree: None,
             history: HashMap::new(),
@@ -1854,6 +1872,7 @@ pub(crate) fn check_unexpanded<'de>(
     settings: &Settings,
     single: bool,
     recover: bool,
+    stream: Option<(&dyn Fn() -> usize, usize)>,
 ) -> Unexpanded {
     let mut warnings = crate::diag_cap::Capped::new(settings.get_limits());
     let mut errors = Vec::new();
@@ -1869,7 +1888,7 @@ pub(crate) fn check_unexpanded<'de>(
             inline: true,
             anchors: None,
             serial: 0,
-            copies: AliasMeter::new(settings.get_limits()),
+            copies: AliasMeter::new(settings.get_limits(), stream),
             replay: None,
             tree: None,
             history: HashMap::new(),
@@ -2023,7 +2042,7 @@ pub(crate) fn check_node<'de>(
         inline: false,
         anchors: None,
         serial: 0,
-        copies: AliasMeter::new(&oneyaml_core::Limits::default()),
+        copies: AliasMeter::new(&oneyaml_core::Limits::default(), None),
         replay: None,
         tree: None,
         history: HashMap::new(),

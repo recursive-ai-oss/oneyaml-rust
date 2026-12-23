@@ -635,7 +635,10 @@ impl Document {
     /// memory as a value while it is written and takes several times its text:
     /// the budget then bounds the memory a patch of copies uses as well as the
     /// text it writes. The spaces that indent what any operation writes count
-    /// against the same budget, once each. A `copy` charges the length of the text it reads, and a
+    /// against the same budget, once each. With limits derived from
+    /// [`Limits::untrusted()`](crate::Limits::untrusted) the documents of a
+    /// stream share that budget, for the stream's length: each counts the
+    /// most one patch or read of it has, and the total is their sum. A `copy` charges the length of the text it reads, and a
     /// `copy` or `move` that writes aliases out also charges the size of the
     /// written-out value beyond that text, estimated as the length of its
     /// strings plus a few bytes per other node, at the same weight. At the

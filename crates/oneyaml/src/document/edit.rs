@@ -7541,14 +7541,14 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
-        self.shared.counted(self.index, |prior, used| {
+        self.shared.counted(self.index, |sharing| {
             let source = || {
                 match doc {
                     Some(d) => crate::construct::tree::TreeSource::over(tree, d),
                     None => crate::construct::tree::TreeSource::new(tree),
                 }
                 .with_doc_tags(&self.shared.tags)
-                .sharing(prior, used)
+                .sharing(sharing)
             };
             let lines = Some(&self.shared.lines);
             // The text is read only to locate an error.

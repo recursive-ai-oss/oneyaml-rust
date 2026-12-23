@@ -7,7 +7,6 @@
 //! alias), merge keys through an explicit stack.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 
 use oneyaml_core::{Diagnostic, Path, Span};
 use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind};
@@ -16,7 +15,7 @@ use super::key::{self, AsKey, KeyArg};
 use super::lookup::KeyKind;
 use super::path_arg::{self, IntoPath};
 use super::{Document, EditError, NodeId};
-use crate::construct::budget::{Prior, Used};
+use crate::construct::budget::Sharing;
 use crate::construct::scalar::{is_merge_key, resolve, scalar_value};
 use crate::construct::tree::yaml11_of;
 use crate::error::Error;
@@ -229,6 +228,13 @@ impl<'d> NodeRef<'d> {
     /// so a refused read costs about the node plus what its
     /// aliases reach, never the budget.
     ///
+    /// With limits derived from
+    /// [`Limits::untrusted()`](crate::Limits::untrusted), the documents of a
+    /// stream share the alias budgets, and a node read counts for its
+    /// document like any read: the document counts the largest of its reads,
+    /// and what the others count is not available to it
+    /// ([`Limits`](crate::Limits)).
+    ///
     /// The read needs only the node and what its aliases reach: in a
     /// restricted document, a clean node reads even when another
     /// part of the document has errors; an error region inside the node
@@ -266,19 +272,19 @@ impl<'d> NodeRef<'d> {
     pub fn deserialize<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
         self.doc
             .shared
-            .counted(self.doc.index, |prior, used| self.read_after(prior, used))
+            .counted(self.doc.index, |sharing| self.read_after(sharing, false))
     }
 
     /// [`NodeRef::deserialize`] for an edit's or patch's own use, which is
     /// not counted against the budgets a stream shares.
     pub(super) fn deserialize_alone<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
-        self.read_after(Prior::default(), &Cell::default())
+        self.read_after(None, true)
     }
 
     fn read_after<T: serde::de::DeserializeOwned>(
         self,
-        prior: Prior,
-        used: &Cell<Used>,
+        sharing: Option<Sharing<'_>>,
+        alone: bool,
     ) -> Result<T, Error> {
         let doc = self.doc;
         if let Some(e) = doc.shared.pre_error(doc.index) {
@@ -294,19 +300,20 @@ impl<'d> NodeRef<'d> {
         // The own nodes before the node (the whole read's count at
         // it), from the document's cached position list: O(log n).
         let before = move || document.map_or(0, |d| doc.nodes_before(d, node));
-        // The budget grows with at least the whole stream's nodes where it
-        // is shared.
-        let shared_before = move || before().max(prior.stream_nodes);
+        // Where a stream shares the budget, it grows with the whole stream's
+        // nodes.
+        let shared = !alone && doc.settings().get_limits().get_alias_budgets_per_stream();
+        let reach_before = move || sharing.map_or_else(before, |s| (s.stream_nodes)());
         let source = || {
             crate::construct::tree::NodeSource::new(
                 tree,
                 node,
                 Box::new(before),
                 yaml11,
-                self.outside_anchors(&shared_before),
+                self.outside_anchors(&reach_before, shared),
                 &doc.shared.tags,
             )
-            .sharing(prior, used)
+            .sharing(sharing, alone)
         };
         let lines = Some(&doc.shared.lines);
         // Warnings are discarded: at most 16 built.
@@ -329,7 +336,11 @@ impl<'d> NodeRef<'d> {
     /// the node's own). Reading the node replays all of it at least once,
     /// so this never refuses what the read itself (or the whole-document
     /// read) accepts. Explicit stacks, no recursion.
-    fn outside_anchors(self, before: &dyn Fn() -> usize) -> Result<Vec<TreeNode<'d>>, Error> {
+    fn outside_anchors(
+        self,
+        before: &dyn Fn() -> usize,
+        shared: bool,
+    ) -> Result<Vec<TreeNode<'d>>, Error> {
         use std::collections::HashSet;
 
         use crate::construct::tree::is_node_event;
@@ -397,7 +408,7 @@ impl<'d> NodeRef<'d> {
                             };
                             if let Some(budget) = over(upto) {
                                 return Err(crate::construct::expand::alias_budget_exceeded(
-                                    limits,
+                                    shared,
                                     budget,
                                     upto,
                                     Some(sub.span()),

@@ -202,6 +202,9 @@ impl Limits {
     /// A ratio alias budget: `max(factor × own nodes, floor)`, where "own
     /// nodes" is the number of nodes the document itself contains.
     ///
+    /// In limits derived from [`Limits::untrusted()`] one budget covers all
+    /// documents of a stream, and counts the stream's nodes (see [`Limits`]).
+    ///
     /// Applies to `Value` and serde only, never to `Document`.
     #[must_use]
     pub const fn alias_budget_ratio(mut self, factor: usize, floor: usize) -> Self {
@@ -251,6 +254,10 @@ impl Limits {
     /// its first content) has been read at the point of the charge, so a
     /// read of one node has the budget the whole read has at the same
     /// place. See [`Limits::alias_byte_budget`] for what is charged.
+    ///
+    /// In limits derived from [`Limits::untrusted()`] one budget covers all
+    /// documents of a stream, and "input bytes" are the stream's (see
+    /// [`Limits`]).
     #[must_use]
     pub const fn alias_byte_budget_ratio(mut self, factor: usize, floor: usize) -> Self {
         self.alias_bytes_factor = factor;
@@ -354,6 +361,10 @@ impl Limits {
 
     /// The alias budget for a document with `own_nodes` nodes, or `None`
     /// when the budget is disabled ([`Limits::unlimited()`]).
+    ///
+    /// Where the documents of a stream share the budget
+    /// ([`Limits::get_alias_budgets_per_stream`]), pass the stream's nodes:
+    /// the result is for all its documents together.
     #[must_use]
     pub const fn get_alias_budget(&self, own_nodes: usize) -> Option<usize> {
         if !self.alias_enabled {
@@ -384,6 +395,10 @@ impl Limits {
 
     /// The alias byte budget after `input_bytes` bytes of the document, or
     /// `None` when it is disabled ([`Limits::unlimited()`]).
+    ///
+    /// Where the documents of a stream share the budget
+    /// ([`Limits::get_alias_budgets_per_stream`]), pass the stream's bytes:
+    /// the result is for all its documents together.
     #[must_use]
     pub const fn get_alias_byte_budget(&self, input_bytes: usize) -> Option<usize> {
         if !self.alias_bytes_enabled {

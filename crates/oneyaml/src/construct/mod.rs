@@ -442,8 +442,20 @@ pub(crate) trait Source<'a> {
         budget::Prior::default()
     }
 
+    /// For such a source, the nodes of the whole stream. O(1) after the
+    /// first call on an edit state.
+    fn stream_nodes(&self) -> Option<usize> {
+        None
+    }
+
     /// What the read of the document that just ended counted.
     fn counted(&self, _used: budget::Used) {}
+
+    /// The read is an edit's or patch's own: its budgets are its
+    /// document's alone, whatever the limits share.
+    fn alone(&self) -> bool {
+        false
+    }
 
     /// For a source that reads part of a document (a per-node read): how
     /// many own nodes of the document precede what it reads, so the alias

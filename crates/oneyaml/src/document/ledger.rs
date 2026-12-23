@@ -5,7 +5,7 @@
 //! has counted, and the stream's total is the sum of those, so reading a
 //! document again adds nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::construct::budget::Used;
 
@@ -20,17 +20,22 @@ pub(super) struct Ledger {
 
 /// The nodes and bytes of a stream, which the shared budgets grow with.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Given {
-    pub(super) nodes: usize,
-    pub(super) bytes: usize,
+struct Given {
+    nodes: usize,
+    bytes: usize,
 }
 
 impl Ledger {
-    /// The size the budgets are for, now that the stream is `now`.
-    pub(super) fn given(&mut self, now: Given) -> Given {
-        self.given.nodes = self.given.nodes.max(now.nodes);
-        self.given.bytes = self.given.bytes.max(now.bytes);
-        self.given
+    /// The bytes the byte budget is for, now that the stream has `now`.
+    pub(super) fn bytes(&mut self, now: usize) -> usize {
+        self.given.bytes = self.given.bytes.max(now);
+        self.given.bytes
+    }
+
+    /// The nodes the node budget is for, now that the stream has `now`.
+    pub(super) fn nodes(&mut self, now: usize) -> usize {
+        self.given.nodes = self.given.nodes.max(now);
+        self.given.nodes
     }
 
     /// What the documents other than `doc` count.
@@ -74,6 +79,44 @@ impl Ledger {
     }
 }
 
+/// The nodes of each document of a stream and their total, kept up to date
+/// by counting again only the documents edited since the total was last asked.
+#[derive(Clone, Debug)]
+pub(super) struct NodeCounts {
+    docs: Vec<usize>,
+    total: usize,
+    stale: BTreeSet<usize>,
+}
+
+impl NodeCounts {
+    /// `count(i)`: the nodes of document `i`.
+    pub(super) fn new(len: usize, count: impl FnMut(usize) -> usize) -> Self {
+        let docs: Vec<usize> = (0..len).map(count).collect();
+        let total = docs.iter().fold(0, |a: usize, &n| a.saturating_add(n));
+        Self {
+            docs,
+            total,
+            stale: BTreeSet::new(),
+        }
+    }
+
+    /// Document `i` was edited.
+    pub(super) fn mark(&mut self, i: usize) {
+        self.stale.insert(i);
+    }
+
+    pub(super) fn total(&mut self, mut count: impl FnMut(usize) -> usize) -> usize {
+        for i in std::mem::take(&mut self.stale) {
+            if let Some(n) = self.docs.get_mut(i) {
+                let now = count(i);
+                self.total = self.total.saturating_sub(*n).saturating_add(now);
+                *n = now;
+            }
+        }
+        self.total
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Exceeded {
     Nodes,
@@ -82,7 +125,7 @@ pub(super) enum Exceeded {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
     use super::*;
 
     #[test]
@@ -101,9 +144,14 @@ mod tests {
         l.admit(0, used(6, 60), budget).unwrap();
         l.admit(2, used(0, 0), budget).unwrap();
         assert_eq!(l.others(2), used(10, 100));
-        let given = |nodes, bytes| Given { nodes, bytes };
-        assert_eq!(l.given(given(5, 7)).nodes, 5);
-        assert_eq!(l.given(given(3, 9)).nodes, 5);
-        assert_eq!(l.given(given(0, 0)).bytes, 9);
+        assert_eq!((l.nodes(5), l.bytes(7)), (5, 7));
+        assert_eq!((l.nodes(3), l.bytes(9)), (5, 9));
+        assert_eq!((l.nodes(0), l.bytes(0)), (5, 9));
+        let mut c = NodeCounts::new(3, |i| i + 1);
+        assert_eq!(c.total(|_| panic!("nothing is stale")), 6);
+        c.mark(1);
+        c.mark(1);
+        c.mark(9);
+        assert_eq!(c.total(|_| 10), 14);
     }
 }
