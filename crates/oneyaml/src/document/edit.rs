@@ -94,7 +94,7 @@ pub(super) fn map_tree(e: TreeEditError, span: Span) -> EditError {
         TreeEditError::ReadOnly { .. } => EditError::ReadOnly { at },
         TreeEditError::TagContext => EditError::Unsupported {
             at,
-            reason: "a tag with a handle moved into a document with %TAG directives",
+            reason: "a tag written into a document with %TAG directives",
         },
         TreeEditError::Capacity => EditError::Rejected {
             diagnostic: Box::new(Diagnostic::error(
