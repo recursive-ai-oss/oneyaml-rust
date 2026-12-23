@@ -58,16 +58,16 @@ changed.
   error in the content of a literal or folded block scalar, and in the name or
   parameters of a reserved directive. Both were accepted. The error is the new
   code `Y0036`, at the first such character; in a comment it stays `Y0034`.
+  A recovering parse reports it, keeps the text as written and goes on.
+  Quoted scalars are unchanged: they allow every character from U+0020 up.
 - Replacing a value could drop its anchor, leaving its aliases naming
   nothing, when the node was written with a tag before the anchor
   (`a: !l &x v`) and the new value did not keep the tag. The anchor is now
   kept, as it is when it comes first. Where the old value holds a comment
-  that has no place beside the kept anchor, such an edit is refused, also as
-  when the anchor comes first.
+  that has no place beside the kept anchor, such an edit is refused, as it
+  already was when the anchor comes first.
 - `set_anchor` on a block mapping whose first key starts with a tag or a flow
   collection put the anchor on that key instead.
-  A recovering parse reports it, keeps the text as written and goes on.
-  Quoted scalars are unchanged: they allow every character from U+0020 up.
 
 ## 1.3.0 — 2026-12-18
 
