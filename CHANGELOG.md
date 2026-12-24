@@ -90,6 +90,9 @@ know:
 
 ### Fixed
 
+- After a patch was refused, an alias could read as referring to no anchor,
+  if the patch had rewritten the anchored value and then read the alias (the
+  text was unchanged). Aliases now read their anchors as before the patch.
 - An edit whose new text would take the document past
   `Limits::max_document_size` is refused without first building all of that
   text. It is the same `Y2002`; the span it points at may differ, and a value

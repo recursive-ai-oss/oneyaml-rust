@@ -595,3 +595,26 @@ fn alias_before_anchor_names_the_first_offending_anchor() {
         }
     }
 }
+
+/// An alias read by a `test` in the middle of a patch, after an operation
+/// rewrote its anchored value: when the patch is refused and undone, the
+/// alias still names its anchor.
+#[test]
+fn a_refused_patch_leaves_aliases_reading_their_anchors() {
+    use oneyaml::{Patch, PatchOp, Value};
+
+    let src = "a: &a0 x\nb: *a0\nc: 1\n";
+    let mut d = doc(src);
+    let patch = Patch::new(vec![
+        PatchOp::replace("/a", Value::from(5)),
+        PatchOp::test("/b", Value::from(5)),
+        PatchOp::test("/c", Value::from(2)),
+    ]);
+    d.apply_patch(&patch).unwrap_err();
+    assert_eq!(d.to_string(), src);
+    let b: Value = d.get("b").unwrap().deserialize().unwrap();
+    assert_eq!(b, Value::from("x"));
+    d.apply_patch(&Patch::new(vec![PatchOp::copy("/b", "/z")]))
+        .unwrap();
+    assert_eq!(d.to_string(), format!("{src}z: x\n"));
+}

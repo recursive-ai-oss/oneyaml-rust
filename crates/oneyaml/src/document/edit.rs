@@ -649,6 +649,8 @@ fn with_header_comment(text: &str, comment: &str) -> Option<String> {
 struct Txn {
     mark: GroupMark,
     ix: usize,
+    /// Whether the anchor index was built when this edit started.
+    indexed: bool,
     /// Where this edit's explicit comment-owner changes start.
     explicit: usize,
     /// Where this edit's lookup-index changes start.
@@ -1798,6 +1800,7 @@ impl Document {
         }
         let txn = Txn {
             ix: self.ix_log.len(),
+            indexed: self.shared.anchors.get().is_some(),
             explicit: self.explicit_log_len(),
             lookups: self.lookup_mark(),
             mark: self.tree_mut()?.begin_group(),
@@ -2014,8 +2017,10 @@ impl Document {
         // (while live), what went out joins it again once restored (the
         // same handles: the syntax layer puts back the same elements).
         // When a range is neither wholly live nor wholly gone, the index is
-        // dropped and rebuilt on next use (correct, O(n) once).
-        let mut exact = true;
+        // dropped and rebuilt on next use (correct, O(n) once). So is one
+        // built during the group (by a read between its edits): it was read
+        // from the edited tree, and no log covers the edits before it.
+        let mut exact = !built || txn.indexed;
         let live =
             |d: &Self, a: TreeId, b: TreeId| (d.tree().get(a).is_ok(), d.tree().get(b).is_ok());
         if built {
