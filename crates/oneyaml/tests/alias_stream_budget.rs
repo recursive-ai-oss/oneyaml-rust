@@ -563,9 +563,9 @@ fn single_edits_count_what_they_indent() {
                 let id = d.id_of(path!["k"]).unwrap();
                 let mut k = d.node_mut(id).unwrap();
                 let done = match edit {
-                    0 => k.push(&2).map(drop),
-                    1 => k.insert_at(0, &2).map(drop),
-                    _ => k.replace_at(0, &vec![1u32, 2]).map(drop),
+                    0 => k.push(2).map(drop),
+                    1 => k.insert_at(0, 2).map(drop),
+                    _ => k.replace_at(0, vec![1u32, 2]).map(drop),
                 };
                 done.is_ok()
             })
