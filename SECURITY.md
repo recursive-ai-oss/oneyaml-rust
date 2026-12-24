@@ -15,7 +15,7 @@ want to hear about it.
 | `oneyaml-syntax` | the latest release only (its own semver track) |
 | `oneyaml` and `oneyaml-core` 0.x | no: upgrade to 1.x |
 
-Fixes are released as a patch of the latest minor version. Security
+Fixes are released in a new patch or minor version. Security
 fixes are the one case where `Limits::default()` may be tightened within
 a major version.
 
@@ -35,8 +35,10 @@ Only the maintainers can see the report. You can expect:
 
 - an acknowledgement within 7 days;
 - a fix, or a plan with a timeline, after we have confirmed the issue;
-- a GitHub security advisory and a RustSec advisory once a fix is
-  released, crediting you unless you ask us not to.
+- credit for the report once a fix is released, unless you ask us not to.
+
+Security fixes are described in the release notes, which say who should
+update.
 
 Please give us the chance to release a fix before you disclose the issue
 publicly.
