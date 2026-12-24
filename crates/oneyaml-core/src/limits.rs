@@ -207,13 +207,16 @@ impl Limits {
     ///   visitors).
     ///
     /// `Document` edits and patches are held to it too. The spaces that
-    /// indent the text an edit writes (new or copied values, removed entries
-    /// put back, comment lines added with `set_leading`) count, because a
-    /// short value written deep in a document can be many times its size.
+    /// indent the text an edit writes (new or copied values, new items on
+    /// lines of their own in a flow list, comment lines added with
+    /// `set_leading`) count, because a short value written deep in a document
+    /// can be many times its size. Text already in the document that an edit
+    /// moves or writes again (a moved entry, a removed one put back, comment
+    /// lines) counts only the spaces it gains, and the blank lines a new
+    /// entry copies from its neighbour count their line breaks.
     /// One edit has the whole budget, for a document of its length then; the
     /// operations of a patch share one budget, with the text the patch copies.
-    /// Indentation of text that was already in the document and only moves
-    /// with an edit is not counted, and nor is what serializing writes.
+    /// What serializing writes is not counted.
     ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
     /// Independent of [`Limits::alias_budget`], which counts nodes.

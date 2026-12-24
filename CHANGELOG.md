@@ -46,9 +46,12 @@ know:
   same settings: `to_string` refuses it with error `Y3015`. Without the preset
   nothing changes. Details, and how to keep the strings, are under *Fixed*.
 - **A very large edit can now be refused:** an edit or patch that would indent
-  what it writes by more than the alias byte budget (at least 64 MiB of
-  spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. Raise
-  `Limits::alias_byte_budget` if you need it. Details are under *Changed*.
+  what it writes by more than the alias byte budget (by default at least 64 MiB
+  of spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. If your program
+  lowered `Limits::alias_byte_budget`, leave room in it for indentation:
+  with `alias_byte_budget(0)`, meant to forbid aliases, inserting a nested
+  value or a `set_leading` comment in a nested place is now refused too.
+  Details are under *Changed*.
 
 ### Added
 
@@ -75,18 +78,24 @@ know:
   `Limits::alias_byte_budget`. By default that is the larger of 10 times the
   document's length and 64 MiB; with `Limits::untrusted()`, the larger of 2
   times and 8 MiB. This covers the values that edits, patches and merge patches
-  write or copy, removed entries put back, and comment lines added with
-  `set_leading`. One edit has the whole budget; the operations of a patch share
-  one, together with the bytes the patch copies.
+  write or copy, new items on lines of their own in a flow list, and comment
+  lines added with `set_leading`. Comment lines already in the document that an
+  edit writes again further in count the spaces they gain, and the blank lines
+  a new entry copies from its neighbour count their line breaks. An entry that
+  is moved, or removed and put back, counts only the indentation it gains over
+  where it was: nothing at the same column. One edit has the whole budget; the
+  operations of a patch share one, together with the bytes the patch copies.
 
-  Past it the edit returns `Y2009` before the text is built, the document stays
-  as it was, and a patch changes nothing (`PatchErrorKind::Limit`). It takes a
-  large value written deep: under `untrusted()`, more than 8 MiB of spaces is,
-  for example, 100,000 one-line items at 42 levels of two-space nesting. If you
-  need such an edit, raise `Limits::alias_byte_budget`.
+  Past it the edit returns `Y2009` before all of the text is built, the
+  document stays as it was, and a patch changes nothing
+  (`PatchErrorKind::Limit`). It takes a large value written deep: under
+  `untrusted()`, more than 8 MiB of spaces is, for example, 100,000 one-line
+  items at 42 levels of two-space nesting. If you need such an edit, raise
+  `Limits::alias_byte_budget`.
 
-  Not counted: indentation of text already in the document that only moves with
-  an edit, and what serializing a value (`to_string`) writes.
+  Not counted: indentation that text already had, the single line that an
+  anchor or alias edit indents, the blank lines you ask for with
+  `set_blank_lines_before`, and what serializing a value (`to_string`) writes.
 
 ### Fixed
 
