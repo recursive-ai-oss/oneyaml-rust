@@ -165,7 +165,9 @@
 //! * **R4 — Line-granular skipping.** Bytes skipped during resynchronisation
 //!   are [`TriviaKind::Skipped`] events (only after an error), one per line,
 //!   with the line breaks as `LineBreak` trivia. `Error` and `Skipped` spans
-//!   never contain a line break.
+//!   never contain a line break. The exception: after a limit that stops the
+//!   parse, the whole rest of the input, line breaks included, is one
+//!   `Skipped` event.
 //! * **R5 — Honest prefix.** The semantic events before the first `Error` are
 //!   what the parser was sure of; a strict consumer stops at the first `Error`.
 //!   Placement rule "ends early" does not apply to collections containing an error.
@@ -995,8 +997,9 @@ pub enum TriviaKind {
     BlockScalarHeader,
     /// A `...` marker that closes no document (e.g. at the start of a stream).
     DocumentEndMarker,
-    /// Bytes skipped during error recovery: one line at most, only after an
-    /// `Error` event (C6, R4).
+    /// Bytes skipped during error recovery, only after an `Error` event (C6,
+    /// R4): one line at most, or all the rest of the input after a limit that
+    /// stops the parse.
     Skipped,
 }
 

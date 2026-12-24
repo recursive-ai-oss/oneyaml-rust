@@ -104,3 +104,37 @@ fn whole_document_parse_is_unchanged() {
     assert!(!doc.has_errors());
     assert!(doc.errors().next().is_none());
 }
+
+/// An input refused for its size: where the one error is and how it reads, by
+/// every way of reading.
+#[test]
+fn an_input_refused_for_its_size_is_located() {
+    use oneyaml::{Deserializer, Limits, Settings, Value};
+    use serde::Deserialize;
+
+    let settings = Settings::new().limits(Limits::new().max_document_size(8));
+    for src in [
+        "a: 1\nb: 2\nc: 3\n",
+        "\u{feff}--- \u{e9}\r\n\r\n\r\nb: 2\r\n",
+        "\n\n\n\n\n\n\n\n\n\n",
+    ] {
+        let read = Deserializer::from_str_with(src, &settings)
+            .next()
+            .map(|d| Value::deserialize(d).unwrap_err());
+        let errors = [
+            oneyaml::from_str_with::<Value>(src, &settings).unwrap_err(),
+            Stream::parse_with(src, &settings).unwrap_err(),
+            read.unwrap(),
+        ];
+        for e in errors {
+            let at = e.location().unwrap();
+            assert_eq!((at.line(), at.column(), at.index()), (1, 1, 0), "{src:?}");
+            let shown = e.render(src);
+            assert!(shown.contains("error[Y2002]"), "{shown}");
+            assert!(shown.contains("1:1"), "{shown}");
+        }
+        let parsed = Stream::parse_recovering_with(src, &settings);
+        let shown = parsed.render_diagnostics(src);
+        assert!(shown.contains("1:1"), "{shown}");
+    }
+}

@@ -43,6 +43,11 @@ values of many documents of an untrusted file, upgrade.
   every replaced copy until the patch ended.
 - **Edits beside long runs of comment lines,** which used about 480 bytes for
   each line.
+- **Inputs refused because they are too large or have too many documents,**
+  which still cost memory for every line after the refusal. The rest of such an
+  input is now kept as one piece: one `Skipped` event, with its line breaks, in
+  `oneyaml-syntax`. Giving the error its line and column no longer indexes the
+  whole input either.
 - **Files of many documents that use aliases.** Each document had an alias
   budget of its own, so what a program that keeps every document could be made
   to hold grew with the number of documents.

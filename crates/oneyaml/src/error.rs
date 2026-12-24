@@ -61,7 +61,7 @@ impl Location {
     /// or not on a `char` boundary. Handles `\n`, `\r\n`, and `\r` (all
     /// through [`LineIndex`], the one position conversion).
     pub(crate) fn of(src: &str, index: usize) -> Option<Self> {
-        Self::indexed(&LineIndex::new(src), index)
+        Self::indexed(&index_through(src, index), index)
     }
 
     /// [`Location::of`] through an index built once (O(log n), for
@@ -637,6 +637,18 @@ fn one_of(names: &[&str]) -> String {
     }
 }
 
+/// An index of `src` only as far as positions up to byte `offset` need: they
+/// are those of the whole text. An index of all of it takes memory for every
+/// line, far more than a refused input should cost.
+pub(crate) fn index_through(src: &str, offset: usize) -> LineIndex {
+    // Two bytes further, so that no CR LF at or before `offset` is cut.
+    let mut end = offset.saturating_add(2).min(src.len());
+    while !src.is_char_boundary(end) {
+        end = end.saturating_add(1);
+    }
+    LineIndex::new(src.get(..end).unwrap_or(src))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -681,5 +693,25 @@ mod tests {
         assert!(format!("{io:?}").contains("Y3010"));
         assert_eq!(one_of(&[]), "there are none");
         assert_eq!(one_of(&["a", "b"]), "expected `a` or `b`");
+    }
+
+    #[test]
+    fn a_partial_index_gives_the_positions_of_a_whole_one() {
+        let src = "\u{feff}a\r\n\u{e9}\u{1F600}\rb\n\n\r\n\u{e9}: 1\r\n";
+        let whole = LineIndex::new(src);
+        for at in 0..=src.len() + 1 {
+            let part = index_through(src, at);
+            for x in 0..=at {
+                for unit in [ColumnUnit::Char, ColumnUnit::Utf8, ColumnUnit::Utf16] {
+                    if x <= src.len() {
+                        assert_eq!(part.line_col(x, unit), whole.line_col(x, unit), "{at} {x}");
+                    }
+                }
+            }
+        }
+        // What is indexed does not grow with what follows the position.
+        let long = "\n".repeat(10_000);
+        assert!(index_through(&long, 0).line_count() <= 3);
+        assert_eq!(index_through(&long, 0).len(), 2);
     }
 }

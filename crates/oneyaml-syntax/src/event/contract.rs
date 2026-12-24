@@ -604,6 +604,10 @@ impl<'e, 'a> Checker<'e, 'a> {
         let may_break = matches!(
             event.kind(),
             EventKind::Trivia(TriviaKind::LineBreak) | EventKind::Scalar { .. }
+        ) || (
+            // What a limit left unparsed, to the end of the input.
+            matches!(event.kind(), EventKind::Trivia(TriviaKind::Skipped))
+                && span.end == self.source.len()
         );
         if !may_break && has_break(text) {
             return Err(Violation::LineBreak);

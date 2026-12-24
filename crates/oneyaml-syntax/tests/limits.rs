@@ -11,6 +11,7 @@ use oneyaml_core::code::{
 };
 use oneyaml_core::{Code, Limits, Settings};
 use oneyaml_syntax::event::{EventKind, TriviaKind};
+use oneyaml_syntax::tree::SyntaxTree;
 
 fn with(limits: Limits) -> Settings {
     Settings::new().limits(limits)
@@ -121,8 +122,8 @@ fn max_document_size_rejects_the_whole_input() {
     };
     d("a: b\nc: d\n", "a: b\nc: de\n");
     d("", "---\n---\n---\n");
-    // Nothing is parsed: one error, then only skipped lines, even across
-    // document markers.
+    // Nothing is parsed: one error, then the whole input skipped as one
+    // piece, even across document markers.
     let src = "a: b\n---\nc: d\n...\n";
     assert_eq!(tree(src, &s), "!Y2002");
     let evs = events(src, &s);
@@ -130,7 +131,7 @@ fn max_document_size_rejects_the_whole_input() {
         .iter()
         .filter(|e| matches!(e.kind(), EventKind::Trivia(TriviaKind::Skipped)))
         .count();
-    assert_eq!(skipped, 3);
+    assert_eq!(skipped, 1);
     // A leading document marker gets a zero-width error before it (R4).
     let evs = events("--- abcdefghij\n", &s);
     let err = evs.iter().find(|e| e.is_error()).unwrap();
@@ -346,4 +347,37 @@ fn skeletons_are_filled_only_with_what_they_record() {
         .map(|(_, d)| d.into_owned())
         .collect();
     assert_eq!(none, plain);
+}
+
+/// After a limit stops the parse, what is left is one piece: a refused input
+/// costs no event or tree element for each line.
+#[test]
+fn lines_after_a_halt_cost_nothing() {
+    let halts = [
+        (
+            with(Limits::new().max_document_size(16)),
+            "a: 1\n",
+            DOCUMENT_TOO_LARGE,
+        ),
+        (
+            with(Limits::new().max_documents(1)),
+            "a: 1\n---\n",
+            TOO_MANY_DOCUMENTS,
+        ),
+    ];
+    for (settings, head, code) in halts {
+        for line in ["b: 2\n", "# c\r\n", "---\r", "\n", "\u{feff}x\n"] {
+            let sizes = |lines: usize| {
+                let src = format!("{head}{}end", line.repeat(lines));
+                assert_eq!(first_code(&src, &settings), Some(code), "{src:?}");
+                let parsed = SyntaxTree::parse_with(src.as_str(), &settings);
+                assert_eq!(parsed.root().text(), src.as_str());
+                (
+                    events(&src, &settings).len(),
+                    parsed.root().descendants().count(),
+                )
+            };
+            assert_eq!(sizes(20), sizes(2_000), "{head:?} {line:?}");
+        }
+    }
 }

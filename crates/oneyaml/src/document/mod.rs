@@ -1983,7 +1983,23 @@ impl<T> Parsed<T> {
     /// O(n) once, then O(lines shown) per diagnostic.
     #[must_use]
     pub fn render_diagnostics(&self, src: &str) -> String {
-        let index = LineIndex::new(src);
+        // Indexed only as far as the diagnostics point.
+        let last = self
+            .diagnostics
+            .iter()
+            .flat_map(|d| {
+                let suggested = d
+                    .suggestions
+                    .iter()
+                    .flat_map(|s| &s.edits)
+                    .map(|e| e.span.end);
+                std::iter::once(&d.primary)
+                    .chain(&d.secondary)
+                    .map(|l| l.span.start.max(l.span.end))
+                    .chain(suggested)
+            })
+            .max();
+        let index = crate::error::index_through(src, last.unwrap_or(0));
         let rendered: Vec<String> = self
             .diagnostics
             .iter()

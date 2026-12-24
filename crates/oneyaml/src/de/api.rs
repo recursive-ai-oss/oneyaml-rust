@@ -243,8 +243,12 @@ fn fail<'t>(
 ) -> Error {
     let text = text();
     let e = match lines {
-        Some(l) => e.locate(l.get_or_init(|| oneyaml_core::LineIndex::new(&text))),
-        None => e,
+        // (An input refused for its size has the one error: `finish` locates
+        // it without indexing all of the input.)
+        Some(l) if e.code() != oneyaml_core::code::DOCUMENT_TOO_LARGE => {
+            e.locate(l.get_or_init(|| oneyaml_core::LineIndex::new(&text)))
+        }
+        _ => e,
     };
     e.finish(Some(&text), w)
 }

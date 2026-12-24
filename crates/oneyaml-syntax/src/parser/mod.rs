@@ -29,7 +29,8 @@
 //! **Errors (C6).** A syntax error emits an [`EventKind::Error`] covering the
 //! rest of the offending line, completes the open structure with zero-width
 //! events (R2), and then skips whole lines as [`TriviaKind::Skipped`] until
-//! the next document marker, where parsing resumes (R4).
+//! the next document marker, where parsing resumes (R4). After a limit that
+//! stops the parse, the rest of the input is a single `Skipped` event.
 //!
 //! # Streaming and buffering
 //!
@@ -1352,9 +1353,18 @@ impl<'a> Parser<'a> {
 
     /// Skips one line (or line break) after an error, until a document
     /// marker at the start of a line or the end of input (C6 R4). One line
-    /// per step, so skipping never buffers.
+    /// per step, so skipping never buffers. After a limit nothing is parsed
+    /// again: the rest of the input is one piece, so that a refused input
+    /// costs no event or tree element per line.
     fn skip(&mut self) {
         let i = self.pos;
+        let len = self.src.len();
+        if self.halted && i < len {
+            self.push(EventKind::Trivia(TriviaKind::Skipped), i, len);
+            self.pos = len;
+            self.line_start = len;
+            return;
+        }
         let blen = break_len(self.src, i);
         if blen > 0 {
             let end = i.saturating_add(blen);
@@ -1366,9 +1376,8 @@ impl<'a> Parser<'a> {
         }
         // A mark at the start of a line may start a document
         // prefix (production 211), so recovery resumes there too.
-        let resync = i >= self.src.len()
-            || !self.halted
-                && i == self.line_start
+        let resync = i >= len
+            || i == self.line_start
                 && (scan::any_marker_at(self.src, i) || scan::mark_at(self.src, i));
         if !resync {
             let end = line_end(self.src, i);
