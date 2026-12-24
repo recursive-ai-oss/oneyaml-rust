@@ -180,8 +180,10 @@ know:
   budget, or 8 MiB where that is more, and the edit is refused with `Y2009`
   before that memory is taken. With `Limits::untrusted()` that allows about
   32,000 comment lines next to one entry (or inside the node an edit replaces
-  or removes), with the default limits about 262,000. This holds for single
-  edits and for patches.
+  or removes), with the default limits about 262,000. This holds for patches
+  and for single edits, except the calls that edit comments and blank lines
+  themselves: `set_leading`, `set_trailing`, `clear_comments` and
+  `set_blank_lines_before` are not held to it. No patch makes those calls.
 
   Not counted: indentation that text already had, the single line that an
   anchor or alias edit indents, the blank lines you ask for with

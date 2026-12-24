@@ -258,6 +258,9 @@ impl Limits {
     /// more, again as a separate count: under [`Limits::untrusted()`] about
     /// 32,000 comment lines next to one entry (or inside the node an edit
     /// replaces or removes), with the default limits about 262,000.
+    /// The calls that edit comments and blank lines themselves (`set_leading`,
+    /// `set_trailing`, `clear_comments`, `set_blank_lines_before`) are not
+    /// held to it; no patch makes them.
     ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
     /// Independent of [`Limits::alias_budget`], which counts nodes.
