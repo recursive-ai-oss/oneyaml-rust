@@ -373,9 +373,11 @@ impl Document {
     /// budget, before their text is built.
     fn claim_lines(&self, pad: &str, raws: &[String]) -> Result<(), EditError> {
         let allowed = self.allowance();
-        if pad.len().saturating_mul(raws.len()) > allowed.room {
+        let spaces = pad.len().saturating_mul(raws.len());
+        if spaces > allowed.room {
             return Err(indent::refuse(allowed, self.span()));
         }
+        self.indent.note(spaces);
         Ok(())
     }
 

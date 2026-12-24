@@ -6,7 +6,8 @@
 //! `Limits::alias_byte_budget`. Lines already in the document that an edit
 //! writes again count the spaces they gain, and blank lines copied to a new
 //! entry count their line breaks. One edit has the whole budget; the steps
-//! of a patch share it with the text the patch copies.
+//! of a patch share it with the text the patch copies. Where the documents of
+//! a stream share the budget, either has what the others left of it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,6 +28,8 @@ pub(super) struct Allowance {
     pub(super) input: usize,
     /// Whether what is written must be known, not only that it fits.
     pub(super) summed: bool,
+    /// Whether the budget is the one a stream's documents share.
+    pub(super) shared: bool,
 }
 
 impl Allowance {
@@ -35,14 +38,16 @@ impl Allowance {
         room: usize::MAX,
         input: 0,
         summed: false,
+        shared: false,
     };
 }
 
-/// The state of a patch's budget on its document.
+/// The state of a patch's budget on its document: the budget, what is left of
+/// it, and whether a stream's documents share it.
 #[derive(Default)]
 pub(super) struct Meter {
     /// The budget of the running patch and what is left of it.
-    pub(super) patch: Option<(usize, usize)>,
+    pub(super) patch: Option<(usize, usize, bool)>,
     /// What the latest rendering wrote, or [`UNCOUNTED`]. (Atomic only so
     /// that a shared document stays `Sync`.)
     written: AtomicUsize,
@@ -69,17 +74,21 @@ impl Meter {
         self.note(UNCOUNTED);
     }
 
-    /// Keeps `bytes` that a step of a patch or a move wrote.
+    /// What [`Meter::take`] would give.
+    pub(super) fn pending(&self) -> usize {
+        self.noted().unwrap_or(0).saturating_add(self.done)
+    }
+
+    /// Keeps `bytes` that a step of an edit or patch wrote besides its
+    /// rendering.
     pub(super) fn keep(&mut self, bytes: usize) {
-        if self.patch.is_some() {
-            self.done = self.done.saturating_add(bytes);
-        }
+        self.done = self.done.saturating_add(bytes);
     }
 
     /// What is left of the budget of the running patch.
-    pub(super) fn left(&self) -> Option<(usize, usize)> {
+    pub(super) fn left(&self) -> Option<(usize, usize, bool)> {
         self.patch
-            .map(|(budget, room)| (budget, room.saturating_sub(self.done)))
+            .map(|(budget, room, shared)| (budget, room.saturating_sub(self.done), shared))
     }
 
     pub(super) fn take(&mut self) -> usize {
@@ -141,5 +150,7 @@ pub(super) fn over_budget(e: &EditError) -> bool {
 
 /// The refusal of indentation past the budget, at `at`.
 pub(super) fn refuse(a: Allowance, at: Span) -> EditError {
-    EditError::rejected(&indentation_budget_exceeded(a.budget, a.input, at))
+    EditError::rejected(&indentation_budget_exceeded(
+        a.budget, a.input, at, a.shared,
+    ))
 }

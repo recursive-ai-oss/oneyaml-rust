@@ -436,6 +436,21 @@ pub(crate) trait Source<'a> {
         Ok(Vec::new())
     }
 
+    /// For a source of one document of a parsed stream whose documents share
+    /// the alias budgets ([`budget::Prior`]); zero for any other source.
+    fn prior(&self) -> budget::Prior {
+        budget::Prior::default()
+    }
+
+    /// What the read of the document that just ended counted.
+    fn counted(&self, _used: budget::Used) {}
+
+    /// The read is an edit's or patch's own: its budgets are its
+    /// document's alone, whatever the limits share.
+    fn alone(&self) -> bool {
+        false
+    }
+
     /// For a source that reads part of a document (a per-node read): how
     /// many own nodes of the document precede what it reads, so the alias
     /// budget is the one the whole read has at the same point.

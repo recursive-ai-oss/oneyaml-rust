@@ -15,16 +15,49 @@ MSRV change is always announced here (the MSRV policy is in the
 Moving from `serde_yaml`, `serde_yaml_ng` or `serde_norway`? See the
 [migration guide](https://github.com/recursive-ai-oss/oneyaml-rust/blob/v1.4.0/docs/migrating-from-serde-yaml.md).
 
-## 1.4.0 — 2026-12-23
+## 1.4.0 — 2026-12-24
 
 `oneyaml` 1.4.0, `oneyaml-core` 1.4.0, `oneyaml-syntax` 0.3.0. MSRV
 unchanged (Rust 1.85). `oneyaml-syntax` moves to 0.3.0 because it refuses
 input it used to accept. The optional `serde_json` dependency now needs
 1.0.157 or later.
 
-**Upgrading from 1.3.** No public item is removed or changed. Five things to
+**This release fixes ways in which a small input could use a very large amount
+of memory.** If you edit or patch documents you did not write, or keep the
+values of many documents of an untrusted file, upgrade.
+
+- **Edits and patches that write a value deep in a document.** Block
+  indentation repeats on every line, so a `set`, an insert, or a patch `copy`
+  or `move` could build a text thousands of times the size of what it wrote,
+  and build all of it before any limit was checked.
+- **Edits that write comment lines again at another column:** inserting before
+  the first entry of a collection, removing or moving an entry, and putting a
+  removed one back. The memory grew with the number of comment lines times
+  the column: one `add` of a patch on a 440 KB document could use more than
+  8 GB, with `Limits::untrusted()` too.
+- **New items in a flow list written over several lines, and new entries
+  beside blank lines,** which repeat the indentation or the blank lines there:
+  many small operations could make a small document very large, up to
+  `Limits::max_document_size`.
+- **Files of many documents that use aliases.** Each document had an alias
+  budget of its own, so what a program that keeps every document could be made
+  to hold grew with the number of documents.
+
+**Upgrading from 1.3.** No public item is removed or changed. Six things to
 know:
 
+- **With `Limits::untrusted()`, the documents of a stream now share one alias
+  budget.** A file of many documents that was read can now be refused with
+  `Y2004` or `Y2009`: for example 1,000 documents that each use an alias of a
+  five-entry mapping 10 times. Nothing changes with the default limits.
+  Details, and which limit to raise, are under *Changed*.
+- **A very large edit can now be refused:** an edit or patch that would indent
+  what it writes by more than the alias byte budget (by default at least 64 MiB
+  of spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. If your program
+  lowered `Limits::alias_byte_budget`, leave room in it for indentation: with
+  `alias_byte_budget(0)`, meant to forbid aliases, inserting a nested value or
+  a `set_leading` comment in a nested place is now refused too. Details are
+  under *Changed*.
 - **Reading after an edit is fast again.** If your program edits a document
   and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
   take several times as long as 1.2.0, and longer still when patches are
@@ -45,13 +78,6 @@ know:
   and no longer the string. Write such a value with `to_string_with` and the
   same settings: `to_string` refuses it with error `Y3015`. Without the preset
   nothing changes. Details, and how to keep the strings, are under *Fixed*.
-- **A very large edit can now be refused:** an edit or patch that would indent
-  what it writes by more than the alias byte budget (by default at least 64 MiB
-  of spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. If your program
-  lowered `Limits::alias_byte_budget`, leave room in it for indentation:
-  with `alias_byte_budget(0)`, meant to forbid aliases, inserting a nested
-  value or a `set_leading` comment in a nested place is now refused too.
-  Details are under *Changed*.
 
 ### Added
 
@@ -69,21 +95,56 @@ know:
   end.
 - `oneyaml_syntax::event::ExpansionBudget`: counts written-out tags, and the
   alias copies a consumer reports, against `Limits::alias_byte_budget` while
-  reading events, for each document. Opt-in: nothing changes for consumers
-  that do not use it.
+  reading events: for each document, or for the whole stream with
+  `Limits::untrusted()`. Opt-in: nothing changes for consumers that do not use
+  it.
+- `Limits::get_alias_budgets_per_stream`: whether the documents of a stream
+  share the alias budgets.
 
 ### Changed
 
-- The spaces that indent what an edit or patch writes now count against
-  `Limits::alias_byte_budget`. By default that is the larger of 10 times the
+- **One alias budget for all documents of a stream, under
+  `Limits::untrusted()`.** Until now each document had its own, so what a
+  program that keeps every document could be made to hold grew with the number
+  of documents. Now the node budget is the larger of 100,000 and twice the
+  nodes the stream has given so far, and the byte budget the larger of 8 MiB
+  and twice its bytes so far, for the stream as a whole. Limits made from
+  `untrusted()` with a bound changed share in the same way; limits made from
+  `Limits::new()` or `Limits::default()` count per document, as before, and so
+  does `Compat` unless you give it `untrusted()` limits.
+
+  This holds for the `Deserializer` iterator, for a `Stream`'s documents, and
+  for `oneyaml_syntax::event::ExpansionBudget`. In a `Stream`, each document
+  counts the most that any one read, patch or edit of it has counted, and the
+  total is the sum of those: reading a document again, or a clone of the
+  stream, adds nothing, and a document never read or changed costs nothing.
+  Patches count the nodes and bytes they copy and the spaces they indent with;
+  single edits (`set`, `insert`, `set_leading` and the like) count the spaces
+  they indent with (see the next entry for what counts). A refused edit or
+  patch counts nothing. The budgets there are for the nodes and bytes of the
+  stream as parsed: what a program writes into it does not raise them. A file
+  of one document is read as before (the iterator now counts comments before
+  its `---` towards its bytes).
+
+  Some honest files are newly refused. For example, 1,000 documents that each
+  use an alias of a five-entry mapping 10 times: 10,000 aliases, 110 nodes a
+  document. Or 100 documents that each repeat a 30 KB text three
+  times through aliases. If your files are like these, raise
+  `Limits::alias_budget` (nodes) or
+  `Limits::alias_byte_budget` (bytes); either now covers the whole stream.
+
+- **The spaces that indent what an edit or patch writes now count against
+  `Limits::alias_byte_budget`.** By default that is the larger of 10 times the
   document's length and 64 MiB; with `Limits::untrusted()`, the larger of 2
-  times and 8 MiB. This covers the values that edits, patches and merge patches
-  write or copy, new items on lines of their own in a flow list, and comment
-  lines added with `set_leading`. Comment lines already in the document that an
-  edit writes again further in count the spaces they gain, and the blank lines
-  a new entry copies from its neighbour count their line breaks. An entry that
-  is moved, or removed and put back, counts only the indentation it gains over
-  where it was: nothing at the same column. One edit has the whole budget; the
+  times and 8 MiB (for a stream of several documents, the shared budget
+  above, of which an edit has what the other documents have left). This covers
+  the values that edits, patches and merge patches write or copy, new items on
+  lines of their own in a flow list, and comment lines added with
+  `set_leading`. Comment lines already in the document that an edit writes
+  again further in count the spaces they gain, and the blank lines a new entry
+  copies from its neighbour count their line breaks. An entry that is moved,
+  or removed and put back, counts only the indentation it gains over where it
+  was: nothing at the same column. One edit has the whole budget; the
   operations of a patch share one, together with the bytes the patch copies.
 
   Past it the edit returns `Y2009` before all of the text is built, the
@@ -107,6 +168,8 @@ know:
   text. It is the same `Y2002`; the span it points at may differ, and a value
   that is both too long and impossible to write may now report `Y2002` instead
   of `Y3015`.
+- A read of one node (`NodeRef::deserialize`) could be refused with `Y2004` a
+  few nodes before the whole document's read would be.
 - **`Compat::serde_yaml()` now gives a tagged scalar in a `Value` the kind
   `serde_yaml` gives it.** `!Square 2.0` holds the number 2.0, so converting
   the value to JSON gives `{"!Square":2.0}`, not `{"!Square":"2.0"}`.

@@ -3,6 +3,7 @@
 use super::locate::{Loc, locate, merged_error};
 use super::textindex::Texts;
 use super::{PatchError, PatchErrorKind, PatchOp, Pointer};
+use crate::construct::budget::{Prior, Used};
 use crate::document::{Document, EditError, NodeId};
 use crate::value::Value;
 
@@ -13,6 +14,13 @@ use crate::value::Value;
 pub(super) struct Run {
     budget: Option<usize>,
     copied: usize,
+    /// The nodes the copies write out from aliases, and how many the stream
+    /// has room for, where its documents share the budgets.
+    nodes: usize,
+    node_budget: Option<usize>,
+    /// Where the documents of a stream share the budget: this document, and
+    /// what the stream was when the patch began.
+    stream: Option<(usize, Prior)>,
     max_document: usize,
     /// The key indexes of the mappings the patch looks at.
     pub(super) texts: Texts,
@@ -30,9 +38,14 @@ impl Run {
     pub(super) fn new(doc: &Document) -> Self {
         let limits = doc.settings().get_limits();
         let len = document_len(doc);
+        let stream = doc.shared_budget();
+        let input = stream.map_or(len, |(_, p)| p.stream_bytes);
         Self {
-            budget: limits.get_alias_byte_budget(len),
+            budget: limits.get_alias_byte_budget(input),
             copied: 0,
+            nodes: 0,
+            node_budget: stream.and_then(|(_, p)| limits.get_alias_budget(p.stream_nodes)),
+            stream,
             max_document: limits.get_max_document_size(),
             texts: Texts::new(doc),
         }
@@ -48,24 +61,69 @@ impl Run {
             .copied
             .saturating_add(bytes.saturating_mul(COPY_WEIGHT));
         match self.budget {
-            Some(budget) if self.copied > budget => Err(PatchError::new(
-                PatchErrorKind::Limit,
-                format!(
-                    "the patch copies too much: more than {budget} bytes of budget \
+            Some(budget) if self.copied > 0 && self.copied > self.left(budget, 0) => {
+                Err(PatchError::new(
+                    PatchErrorKind::Limit,
+                    format!(
+                        "the patch copies too much: more than {budget} bytes of budget \
                      (Limits::alias_byte_budget), counting each copied byte {COPY_WEIGHT} times \
-                     and aliases written out as copied"
-                ),
-            )),
+                     and aliases written out as copied{}",
+                        if self.stream.is_some() {
+                            "; the budget is for all documents of the stream together"
+                        } else {
+                            ""
+                        }
+                    ),
+                ))
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Accounts for `nodes` about to be written out from aliases, where the
+    /// documents of a stream share the node budget.
+    fn charge_nodes(&mut self, nodes: usize) -> Result<(), PatchError> {
+        self.nodes = self.nodes.saturating_add(nodes);
+        let others = self.stream.map_or(0, |(_, p)| p.used.nodes);
+        match self.node_budget {
+            Some(budget) if nodes > 0 && self.nodes > budget.saturating_sub(others) => {
+                Err(PatchError::new(
+                    PatchErrorKind::Limit,
+                    format!(
+                        "the patch writes aliases out to more than {budget} nodes of budget \
+                         (Limits::alias_budget); the budget is for all documents of the \
+                         stream together"
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What `budget` leaves after the other documents and `copied`.
+    fn left(&self, budget: usize, copied: usize) -> usize {
+        let others = self.stream.map_or(0, |(_, p)| p.used.bytes);
+        budget.saturating_sub(others).saturating_sub(copied)
+    }
+
+    /// What the finished patch counts for its document.
+    pub(super) fn used(&self) -> Used {
+        Used {
+            nodes: self.nodes,
+            bytes: self.copied,
         }
     }
 
     /// Gives the next edit of `doc` what is left of the budget, for the
     /// indentation it writes.
     pub(super) fn arm(&self, doc: &mut Document) {
-        doc.indent.patch = self
-            .budget
-            .map(|budget| (budget, budget.saturating_sub(self.copied)));
+        doc.indent.patch = self.budget.map(|budget| {
+            (
+                budget,
+                self.left(budget, self.copied),
+                self.stream.is_some(),
+            )
+        });
         doc.indent.take();
     }
 
@@ -126,8 +184,10 @@ impl From<EditError> for PatchError {
 }
 
 /// Applies `ops` in order to `doc`. The caller makes the whole of it atomic.
-pub(super) fn apply_ops(doc: &mut Document, ops: &[PatchOp]) -> Result<(), PatchError> {
-    apply_ops_in(doc, &mut Run::new(doc), ops)
+pub(super) fn apply_ops(doc: &mut Document, ops: &[PatchOp]) -> Result<Used, PatchError> {
+    let mut run = Run::new(doc);
+    apply_ops_in(doc, &mut run, ops)?;
+    Ok(run.used())
 }
 
 /// [`apply_ops`] with the run given, so a test can look at what it counted.
@@ -334,17 +394,16 @@ pub(super) fn remove_node(
     Ok(())
 }
 
-/// The value at `tokens`, reading through aliases, and the length in bytes of
-/// the source text it was read from.
-fn read(
-    doc: &Document,
-    texts: &mut Texts,
-    tokens: &[String],
-) -> Result<(Value, usize), PatchError> {
+/// The value at `tokens`, reading through aliases.
+fn read(doc: &Document, texts: &mut Texts, tokens: &[String]) -> Result<Read, PatchError> {
     let loc = locate(doc, tokens, false, texts)?;
     let Some(id) = loc.node else {
         if tokens.is_empty() {
-            return Ok((Value::Null, 0));
+            return Ok(Read {
+                value: Value::Null,
+                size: 0,
+                alias_nodes: 0,
+            });
         }
         return Err(PatchError::new(
             PatchErrorKind::Path,
@@ -353,7 +412,7 @@ fn read(
     };
     let node = doc.node(id)?.resolved();
     let size = node.span().len();
-    let value = node.deserialize::<Value>().map_err(|e| {
+    let (value, expanded) = node.deserialize_alone_counting::<Value>().map_err(|e| {
         let kind = if e.kind() == crate::ErrorKind::Limit {
             PatchErrorKind::Limit
         } else {
@@ -361,7 +420,45 @@ fn read(
         };
         PatchError::new(kind, format!("the value cannot be read: {e}"))
     })?;
-    Ok((value, size))
+    // Reached through an alias, the whole value is written out from it.
+    let alias_nodes = if loc.through_alias {
+        value_nodes(&value)
+    } else {
+        expanded
+    };
+    Ok(Read {
+        value,
+        size,
+        alias_nodes,
+    })
+}
+
+/// A value read to be compared or copied.
+struct Read {
+    value: Value,
+    /// The length in bytes of the source text it was read from.
+    size: usize,
+    /// The nodes of it that aliases stand for.
+    alias_nodes: usize,
+}
+
+/// The nodes of a value. Iterative, as [`value_bytes`].
+fn value_nodes(value: &Value) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Sequence(items) => stack.extend(items.iter()),
+            Value::Mapping(m) => stack.extend(m.iter().flat_map(|(k, x)| [k, x])),
+            Value::Tagged(t) => {
+                stack.push(&t.value);
+                continue;
+            }
+            _ => {}
+        }
+        total = total.saturating_add(1);
+    }
+    total
 }
 
 fn test(
@@ -372,7 +469,7 @@ fn test(
 ) -> Result<(), PatchError> {
     // A value that cannot be read (a limit, a tag that does not resolve) is an
     // error of its own kind; one that reads differently is a failed test.
-    let (actual, _) = read(doc, texts, tokens)?;
+    let actual = read(doc, texts, tokens)?.value;
     if &actual == expected {
         Ok(())
     } else {
@@ -433,7 +530,9 @@ fn copy(
     // little, then what writing aliases out adds to it.
     let size = source_size(doc, &mut run.texts, from)?;
     run.charge(size)?;
-    let (value, _) = read(doc, &mut run.texts, from)?;
+    let read = read(doc, &mut run.texts, from)?;
+    run.charge_nodes(read.alias_nodes)?;
+    let value = read.value;
     run.charge(value_bytes(&value).saturating_sub(size))?;
     run.arm(doc);
     add(doc, &mut run.texts, to, &value)
@@ -510,7 +609,12 @@ fn relocate(
     // may exist once the source is gone (a sequence index counts from what is
     // left), and add reports a real error.
     let destination = locate(doc, to, true, &mut run.texts).ok();
-    let (value, size) = read(doc, &mut run.texts, from)?;
+    let Read {
+        value,
+        size,
+        alias_nodes,
+    } = read(doc, &mut run.texts, from)?;
+    run.charge_nodes(alias_nodes)?;
     run.charge(value_bytes(&value).saturating_sub(size))?;
     run.arm(doc);
     // The RFC removes first. When both places are in mappings and the

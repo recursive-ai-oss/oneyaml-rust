@@ -97,3 +97,37 @@ fn a_consumers_copies_share_the_budget() {
     assert_eq!(d.code, code::ALIAS_BYTE_BUDGET_EXCEEDED);
     budget.charge(0, span).unwrap();
 }
+
+#[test]
+fn documents_share_the_budget_under_untrusted() {
+    // 1,000 bytes of prefix, 100 times a document: about 100 documents fill
+    // the untrusted 8 MiB.
+    let one = format!("{}...\n", tagged(100));
+    let s = Settings::new().limits(Limits::untrusted());
+    for docs in [60, 120] {
+        let src = one.repeat(docs);
+        let read: Result<Vec<Value>, _> = oneyaml::Deserializer::from_str_with(&src, &s)
+            .map(<Value as serde::Deserialize>::deserialize)
+            .collect();
+        match (from_events(&src, &s), read) {
+            (None, Ok(_)) => assert_eq!(docs, 60),
+            (Some(d), Err(e)) => {
+                assert_eq!(docs, 120);
+                assert_eq!(e.code(), d.code);
+                assert_eq!(e.diagnostic().primary.span, d.primary.span);
+                assert_eq!(e.diagnostic().message, d.message);
+                assert_eq!(e.diagnostic().help, d.help);
+            }
+            (d, r) => panic!("events {d:?}, read {:?}", r.map(|_| ())),
+        }
+    }
+    assert_eq!(from_events(&one.repeat(120), &Settings::new()), None);
+    // A second stream starts the count again.
+    let src = one.repeat(60);
+    let mut budget = ExpansionBudget::new(&s);
+    for _ in 0..3 {
+        for event in oneyaml_syntax::events_with(&src, &s) {
+            budget.event(&event).unwrap();
+        }
+    }
+}

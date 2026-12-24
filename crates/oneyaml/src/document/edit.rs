@@ -45,6 +45,7 @@ use super::render::{self, BlockStyle, Render, multiline, reindent};
 use super::style::NodeStyle;
 use super::view::KeyQuery;
 use super::{CommentId, Document, EditError, NodeId, NodeKind, NodeRef, ScalarStyle};
+use crate::construct::budget::Used;
 use crate::emit::scalar::Quote;
 use crate::error::Error;
 use crate::value::{Mapping, Value};
@@ -1152,6 +1153,8 @@ impl Document {
     pub(super) fn prepare(&mut self) -> Result<(), EditError> {
         if !self.tree().in_group() {
             *self.error_neighbour.get_mut() = false;
+            // Indentation a refused edit rendered is not counted.
+            self.indent.take();
         }
         if Arc::get_mut(&mut self.shared).is_none() {
             // A fork keeps every handle (the
@@ -1433,12 +1436,22 @@ impl Document {
 
     /// The indentation the edit in hand may write.
     pub(super) fn allowance(&self) -> Allowance {
-        let input = self.span().len();
-        let (budget, room, summed) = match self.indent.left() {
-            Some((budget, room)) => (budget, room, true),
-            None => match self.settings().get_limits().get_alias_byte_budget(input) {
-                Some(budget) => (budget, budget, false),
-                None => return Allowance::UNBOUNDED,
+        let stream = self.shared_budget();
+        let input = stream.map_or_else(|| self.span().len(), |(_, p)| p.stream_bytes);
+        let (budget, room, summed, shared) = match self.indent.left() {
+            Some((budget, room, shared)) => (budget, room, true, shared),
+            None => match (
+                self.settings().get_limits().get_alias_byte_budget(input),
+                stream,
+            ) {
+                // What one edit indents is counted for its document, so
+                // it must be known.
+                (Some(budget), Some((_, p))) => {
+                    let room = budget.saturating_sub(p.used.bytes);
+                    (budget, room, true, true)
+                }
+                (Some(budget), None) => (budget, budget, false, false),
+                (None, _) => return Allowance::UNBOUNDED,
             },
         };
         Allowance {
@@ -1446,6 +1459,7 @@ impl Document {
             room,
             input,
             summed,
+            shared,
         }
     }
 
@@ -1700,6 +1714,8 @@ impl Document {
 
     /// Inserts `frag` as `put` says, keeping the index.
     pub(super) fn t_insert(&mut self, put: Put, frag: Fragment) -> Result<Inserted, EditError> {
+        // Indentation is counted where a group ends.
+        debug_assert!(self.tree().in_group() || self.indent.pending() == 0);
         let span = match put {
             Put::After(x) | Put::Before(x) | Put::LineAfter(x) | Put::Append(x) => {
                 self.tree().get(x).map_or(Span::empty(0), TreeNode::span)
@@ -1728,6 +1744,8 @@ impl Document {
         frag: Fragment,
         line: bool,
     ) -> Result<Inserted, EditError> {
+        // Indentation is counted where a group ends.
+        debug_assert!(self.tree().in_group() || self.indent.pending() == 0);
         let (plan, span) = {
             let t = self.tree();
             let na = t.get(a).map_err(|_| EditError::StaleNode)?;
@@ -1788,6 +1806,17 @@ impl Document {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.atomic_then(f, |_, _| Ok(()))
+    }
+
+    /// [`Document::atomic`], with `keep` run once every check of the
+    /// outermost group has passed: what it refuses is undone too, so a
+    /// charge made there is never left by an edit that did not happen.
+    pub(super) fn atomic_then<T, E: From<EditError>>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
+        keep: impl FnOnce(&Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
         // The outermost group checks the final space line's
         // reader once, at its end (never per step).
         let outer = !self.tree().in_group();
@@ -1817,9 +1846,13 @@ impl Document {
                         }
                     });
                     self.tail = TailGuard::default();
-                    if let Err(e) = checked {
+                    let kept = checked
+                        .map_err(E::from)
+                        .and_then(|()| self.count_indentation().map_err(E::from))
+                        .and_then(|()| keep(self, &v));
+                    if let Err(e) = kept {
                         self.rollback(txn)?;
-                        return Err(e.into());
+                        return Err(e);
                     }
                 }
                 let r = self.tree_mut()?.end_group(txn.mark);
@@ -1835,11 +1868,25 @@ impl Document {
                 if outer {
                     self.tail = TailGuard::default();
                     *self.error_neighbour.get_mut() = false;
+                    self.indent.take();
                 }
                 self.rollback(txn)?;
                 Err(e)
             }
         }
+    }
+
+    /// Counts the indentation a single edit wrote, for its document.
+    fn count_indentation(&mut self) -> Result<(), EditError> {
+        let spaces = self.indent.take();
+        if spaces == 0 {
+            return Ok(());
+        }
+        let used = Used {
+            nodes: 0,
+            bytes: spaces,
+        };
+        self.admit_edit(used).map_err(|e| EditError::rejected(&e))
     }
 
     /// The tail reader (see [`TailGuard`]): the scalar whose kept block
@@ -2991,7 +3038,7 @@ impl Document {
         // (the same at every depth). The entries written are
         // counted against the entries meant, O(the node).
         let repeats = self.settings().get_duplicate_keys() != oneyaml_core::DuplicateKeys::Error;
-        r.deserialize::<Value>()
+        r.deserialize_alone::<Value>()
             .is_ok_and(|x| x == *v && (!repeats || written_entries(n) == value_entries(&x)))
     }
 
@@ -5331,7 +5378,6 @@ impl Document {
         let owned_set: HashSet<TreeId> = owned.iter().copied().collect();
         let mut next_lead = None;
         let mut flow_lines = None;
-        let mut gained = 0;
         let (new, moved) = self.atomic(|d| {
             // The entry's own lines after it, then above it (whole lines of
             // trivia, each a local edit), then the entry.
@@ -5421,13 +5467,13 @@ impl Document {
                 None
             };
             if let Some((n, col)) = next_at {
-                gained = d.reindent_lead_lines(n, col)?;
+                let gained = d.reindent_lead_lines(n, col)?;
+                d.indent.keep(gained);
             }
             d.keep_tail_values()?;
             let moved = d.check_window(window, &carry.rest, &[])?;
             Ok((new, moved))
         })?;
-        self.indent.keep(gained);
         self.forget_explicit(&owned);
         self.carry_explicit(&moved, &[], &[], None);
         // The comments outside the entry it recorded may have been
@@ -6328,11 +6374,8 @@ impl Document {
         // the steps of a patch do (inside a patch, they share the patch's).
         let own = self.indent.patch.is_none();
         if own {
-            let budget = self
-                .settings()
-                .get_limits()
-                .get_alias_byte_budget(self.span().len());
-            self.indent.patch = budget.map(|b| (b, b));
+            let a = self.allowance();
+            self.indent.patch = (a.budget != usize::MAX).then_some((a.budget, a.room, a.shared));
         }
         let moved = self.atomic(|d| {
             let (mut removed, _) = d.op_remove_any(coll_id, from, false, false)?;
@@ -7682,17 +7725,25 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
-        let source = || {
-            match doc {
-                Some(d) => crate::construct::tree::TreeSource::over(tree, d),
-                None => crate::construct::tree::TreeSource::new(tree),
-            }
-            .with_doc_tags(&self.shared.tags)
-        };
-        let lines = Some(&self.shared.lines);
-        // The text is read only to locate an error.
-        // Warnings are discarded: at most 16 built.
-        crate::de::read_discarding::<_, T>(source, || self.shared.text(), self.settings(), lines)
+        self.shared.counted(self.index, |sharing| {
+            let source = || {
+                match doc {
+                    Some(d) => crate::construct::tree::TreeSource::over(tree, d),
+                    None => crate::construct::tree::TreeSource::new(tree),
+                }
+                .with_doc_tags(&self.shared.tags)
+                .sharing(sharing)
+            };
+            let lines = Some(&self.shared.lines);
+            // The text is read only to locate an error.
+            // Warnings are discarded: at most 16 built.
+            crate::de::read_discarding::<_, T>(
+                source,
+                || self.shared.text(),
+                self.settings(),
+                lines,
+            )
+        })
     }
 }
 

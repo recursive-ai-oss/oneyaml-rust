@@ -42,6 +42,7 @@
 //! fingerprint keys from the caller or a fixed key (hash flooding resistance
 //! then rests on the treap and the `BTreeMap`s, never on secrecy).
 
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 
 use oneyaml_core::Encoding;
@@ -54,6 +55,7 @@ use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree};
 #[cfg(test)]
 use crate::construct::Node as Ev;
 use crate::construct::Source;
+use crate::construct::budget::{Prior, Sharing, Used};
 use crate::construct::settings::read_diagnostics;
 use crate::construct::tree::TreeSource;
 use crate::error::Error;
@@ -69,6 +71,7 @@ mod edit;
 mod error;
 mod indent;
 mod key;
+mod ledger;
 mod lookup;
 mod patch;
 mod path_arg;
@@ -166,9 +169,10 @@ struct Shared {
     /// first read that needs it, dropped by every edit. `u32`: a tree has at
     /// most `u32::MAX` elements (`Y2006`).
     node_events: OnceLock<Vec<u32>>,
-    /// The resolved `%TAG`-prefixed tags, for node reads:
-    /// built on the first read that needs them, kept across edits (they
-    /// cannot change them, see `tags.rs`), rebuilt for a copy.
+    /// What the documents count against the alias budgets a stream shares.
+    /// Copies made on write and clones count in the same one. Only where
+    /// the limits share them and there is more than one document.
+    ledger: Option<Arc<ledger::StreamBudget>>,
     tags: tags::DocTags,
     /// How the input was checked.
     mode: Mode,
@@ -359,6 +363,7 @@ impl Shared {
             lines: self.lines.clone(),
             // An edit follows the copy and would drop it (O(1) instead).
             node_events: OnceLock::new(),
+            ledger: self.ledger.clone(),
             tags: tags::DocTags::new(),
             nl: self.nl,
             mode: self.mode,
@@ -445,6 +450,15 @@ impl Shared {
             .map(|(_, d)| d.into_owned())
             .collect();
         let nl = line_break_of(tree.source());
+        let shares = doc_ids.len() > 1 && settings.get_limits().get_alias_budgets_per_stream();
+        let ledger = shares.then(|| {
+            let nodes = tree
+                .root()
+                .descendants()
+                .filter(|n| crate::construct::tree::is_node_event(n.kind()))
+                .count();
+            Arc::new(ledger::StreamBudget::new(nodes, tree.root().span().end))
+        });
         Self {
             tree,
             settings: settings.clone(),
@@ -459,6 +473,7 @@ impl Shared {
             anchors: OnceLock::new(),
             lines: OnceLock::new(),
             node_events: OnceLock::new(),
+            ledger,
             tags: tags::DocTags::new(),
             nl,
             mode: Mode::Strict { single: true },
@@ -567,6 +582,84 @@ impl Shared {
         self.checked = checked_documents(&self.tree, &self.doc_ids);
         self.errors = self.tree.error_count();
         self.error_docs = documents_with_error_nodes(&self.tree, &self.doc_ids);
+    }
+
+    /// The document an operation on `index` is counted for, and the budgets
+    /// it is counted against, when the limits make the documents of a stream
+    /// share them and there is more than one.
+    fn shares(&self, index: Option<usize>) -> Option<(usize, &ledger::StreamBudget)> {
+        Some((index?, self.ledger.as_deref()?))
+    }
+
+    /// What an operation on `doc` starts from.
+    fn prior(&self, (doc, stream): (usize, &ledger::StreamBudget)) -> Prior {
+        Prior {
+            used: stream.others(doc),
+            stream_nodes: stream.nodes,
+            stream_bytes: stream.bytes,
+        }
+    }
+
+    /// Counts what one read, patch or edit of `doc` has counted.
+    fn admit(
+        &self,
+        (doc, stream): (usize, &ledger::StreamBudget),
+        used: Used,
+    ) -> Result<(), Error> {
+        let limits = self.settings.get_limits();
+        stream.admit(doc, used, limits).map_err(|e| {
+            let budget = stream.budget(limits);
+            match e {
+                ledger::Exceeded::Nodes => crate::construct::expand::alias_budget_exceeded(
+                    true,
+                    budget.nodes,
+                    stream.nodes,
+                    None,
+                ),
+                ledger::Exceeded::Bytes => crate::construct::budget::alias_byte_budget_exceeded(
+                    true,
+                    budget.bytes,
+                    stream.bytes,
+                    None,
+                ),
+            }
+            .finish(Some(&self.text()), Vec::new())
+        })
+    }
+
+    /// Runs one read of document `index`, counting it where the stream
+    /// shares the alias budgets.
+    fn counted<T>(
+        &self,
+        index: Option<usize>,
+        read: impl FnOnce(Option<Sharing<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let Some(shares) = self.shares(index) else {
+            return read(None);
+        };
+        let prior = self.prior(shares);
+        let used = Cell::new(Used::default());
+        let value = read(Some(Sharing {
+            prior,
+            counted: &used,
+        }))?;
+        self.admit(shares, used.get())?;
+        Ok(value)
+    }
+
+    /// The preorder positions of the tree's nodes (as the expander counts
+    /// them), built once for each edit state. O(n).
+    fn node_events(&self) -> &[u32] {
+        self.node_events.get_or_init(|| {
+            self.tree
+                .root()
+                .descendants()
+                .enumerate()
+                .filter(|(_, n)| crate::construct::tree::is_node_event(n.kind()))
+                // Always fits: tree positions are `u32` (`Y2006` caps them).
+                .filter_map(|(i, _)| u32::try_from(i).ok())
+                .collect()
+        })
     }
 
     /// Document `i`'s span, read from its node (O(log R)).
@@ -3062,18 +3155,21 @@ impl Document {
             return Err(e);
         }
         let doc = self.doc_node().filter(|_| self.index.is_some());
-        let source = || {
-            match doc {
-                Some(d) => TreeSource::over(tree, d),
-                None => TreeSource::new(tree),
-            }
-            .with_doc_tags(&self.shared.tags)
-        };
-        let lines = Some(&self.shared.lines);
-        // The text (the whole stream's, which spans refer
-        // to) is read only to locate an error: a read is O(this document).
-        // Warnings discarded: at most 16 built.
-        crate::de::read_discarding::<_, Value>(source, || self.shared.text(), settings, lines)
+        self.shared.counted(self.index, |sharing| {
+            let source = || {
+                match doc {
+                    Some(d) => TreeSource::over(tree, d),
+                    None => TreeSource::new(tree),
+                }
+                .with_doc_tags(&self.shared.tags)
+                .sharing(sharing)
+            };
+            let lines = Some(&self.shared.lines);
+            // The text (the whole stream's, which spans refer
+            // to) is read only to locate an error: a read is O(this document).
+            // Warnings discarded: at most 16 built.
+            crate::de::read_discarding::<_, Value>(source, || self.shared.text(), settings, lines)
+        })
     }
 
     /// The document's bytes: exactly the input for an untouched document,
@@ -3140,22 +3236,27 @@ impl Document {
         self.shared.origin.encoder.encoding()
     }
 
+    /// For a patch or edit of this document, where its stream shares the
+    /// alias budgets: the document and what it starts from.
+    fn shared_budget(&self) -> Option<(usize, Prior)> {
+        let shares = self.shared.shares(self.index)?;
+        Some((shares.0, self.shared.prior(shares)))
+    }
+
+    /// Counts what a patch or edit of this document copied and indented.
+    fn admit_edit(&self, used: Used) -> Result<(), Error> {
+        match self.shared.shares(self.index) {
+            Some(shares) => self.shared.admit(shares, used),
+            None => Ok(()),
+        }
+    }
+
     /// How many own nodes (as the expander counts them) precede `node` in
     /// `document` (the alias budget at a point is based on the own
     /// nodes read before it). O(log n) once the position list is built
     /// (O(n), once per edit state, shared by every read).
     fn nodes_before(&self, document: TreeNode<'_>, node: TreeNode<'_>) -> usize {
-        let list = self.shared.node_events.get_or_init(|| {
-            self.shared
-                .tree
-                .root()
-                .descendants()
-                .enumerate()
-                .filter(|(_, n)| crate::construct::tree::is_node_event(n.kind()))
-                // Always fits: tree positions are `u32` (`Y2006` caps them).
-                .filter_map(|(i, _)| u32::try_from(i).ok())
-                .collect()
-        });
+        let list = self.shared.node_events();
         let before =
             |at: usize| list.partition_point(|&p| usize::try_from(p).is_ok_and(|p| p < at));
         before(node.preorder_index()).saturating_sub(before(document.preorder_index()))

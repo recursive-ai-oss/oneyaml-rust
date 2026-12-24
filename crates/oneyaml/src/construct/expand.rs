@@ -18,7 +18,12 @@
 //! expansions and merges through aliases included, checked as it is
 //! produced against `Limits::get_alias_budget(own nodes so far)`. Own nodes
 //! only grow, so checking early is never looser than checking at the end.
-//! Both counts restart at each document start: the budget is per document.
+//! Both counts restart at each document start, so the budget is per
+//! document; where the limits say the documents of a stream share it
+//! (`Limits::get_alias_budgets_per_stream`), a read of a whole stream never
+//! restarts them, and a read of one document of a parsed stream starts from
+//! what the other documents count ([`Source::prior`]) and reports what it
+//! counted ([`Source::counted`]).
 //! The bytes expansion materialises are metered the same way, against
 //! `Limits::get_alias_byte_budget` ([`super::budget`]).
 //!
@@ -40,7 +45,7 @@ use std::collections::HashMap;
 
 use oneyaml_core::{Limits, Span, code};
 
-use super::budget::{ReadShared, SharedRead};
+use super::budget::{Prior, ReadShared, SharedRead, Used, scope};
 use super::{Ev, Node, Source, Tag};
 use crate::error::Error;
 
@@ -162,16 +167,25 @@ pub(crate) fn undefined_alias(name: &str, span: Span) -> Error {
 
 /// The `Y2004` limit error: `budget` for a document of `own` nodes.
 /// Shared with the per-node read's scan of what its aliases reach.
-pub(crate) fn alias_budget_exceeded(budget: usize, own: usize, span: Option<Span>) -> Error {
+pub(crate) fn alias_budget_exceeded(
+    shared: bool,
+    budget: usize,
+    own: usize,
+    span: Option<Span>,
+) -> Error {
+    let what = if shared {
+        "the stream read so far has"
+    } else {
+        "the document has"
+    };
+    let scope = scope(shared);
     Error::new(
         code::ALIAS_BUDGET_EXCEEDED,
-        format!(
-            "aliases expand to more than {budget} nodes (the document has {own} nodes of its own)"
-        ),
+        format!("aliases expand to more than {budget} nodes ({what} {own} nodes of its own)"),
         span,
     )
     .with_help(format!(
-        "raise Limits::alias_budget (currently {budget} for this document), \
+        "raise Limits::alias_budget (currently {budget} {scope}), \
          or use Limits::unlimited() for fully trusted input"
     ))
 }
@@ -210,6 +224,11 @@ pub(crate) struct Expander<'a, S> {
     last_end: usize,
     /// [`Source::nodes_before`], once asked (per document).
     nodes_before: Option<usize>,
+    /// The read counts for a whole stream: the limits share the budgets
+    /// and the source is not an edit's own.
+    per_stream: bool,
+    /// [`Source::prior`] of the document being read.
+    prior: Prior,
     /// The byte budget (shared with the read's variant naming).
     shared: SharedRead,
     /// Where the current document starts in the source.
@@ -221,6 +240,7 @@ pub(crate) struct Expander<'a, S> {
 
 impl<'a, S: Source<'a>> Expander<'a, S> {
     pub(crate) fn new(src: S, limits: &Limits) -> Self {
+        let per_stream = limits.get_alias_budgets_per_stream() && !src.alone();
         Self {
             src,
             limits: limits.clone(),
@@ -236,7 +256,9 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
             peeked: None,
             last_end: 0,
             nodes_before: None,
-            shared: ReadShared::new(limits),
+            per_stream,
+            prior: Prior::default(),
+            shared: ReadShared::new(limits, per_stream),
             base: 0,
             preloaded: 0,
         }
@@ -343,17 +365,36 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
             self.anchors.clear();
             self.names.clear();
             self.recording.clear();
-            // The alias budget is per document, like the anchors it
-            // spends, so a stream of documents that each pass on their own
-            // passes as a whole.
-            self.own_nodes = 0;
-            self.expanded = 0;
             self.nodes_before = None;
-            // The byte budget is per document too, scaled by the
-            // bytes of the document read so far, from the same start a
-            // per-node read measures from.
-            self.shared.meter.reset();
-            self.base = self.src.document_start().unwrap_or(ev.span.start);
+            if self.per_stream {
+                // One budget for the stream: nothing restarts, and the
+                // byte budget scales with the stream read so far. `prior`
+                // is zero except for a source of one document, which gives
+                // one `DocStart`.
+                self.prior = self.src.prior();
+                self.expanded = self.expanded.saturating_add(self.prior.used.nodes);
+                self.shared.meter.add_spent(self.prior.used.bytes);
+                self.shared.meter.read_to(self.prior.stream_bytes);
+                // A document of a parsed stream has the budgets of the
+                // stream as parsed, which its own text (perhaps edited)
+                // does not raise.
+                self.base = if self.prior.stream_bytes > 0 {
+                    usize::MAX
+                } else {
+                    0
+                };
+            } else {
+                // The alias budget is per document, like the anchors it
+                // spends, so a stream of documents that each pass on their
+                // own passes as a whole.
+                self.own_nodes = 0;
+                self.expanded = 0;
+                // The byte budget is per document too, scaled by the
+                // bytes of the document read so far, from the same start a
+                // per-node read measures from.
+                self.shared.meter.reset();
+                self.base = self.src.document_start().unwrap_or(ev.span.start);
+            }
             for pre in self.src.take_preload()? {
                 self.preload(pre)?;
             }
@@ -362,6 +403,16 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
         self.shared
             .meter
             .read_to(ev.span.end.saturating_sub(self.base));
+        if matches!(ev.node, Node::DocEnd) && (self.per_stream || self.src.alone()) {
+            self.src.counted(Used {
+                nodes: self.expanded.saturating_sub(self.prior.used.nodes),
+                bytes: self
+                    .shared
+                    .meter
+                    .spent()
+                    .saturating_sub(self.prior.used.bytes),
+            });
+        }
         if ev.starts_node() {
             self.own_nodes = self.own_nodes.saturating_add(1);
         }
@@ -508,7 +559,11 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
 
     /// Whether `total` expanded nodes fit the node budget here.
     fn check_nodes(&mut self, total: usize, span: Span) -> Result<(), Error> {
-        let Some(budget) = self.limits.get_alias_budget(self.own_nodes) else {
+        // Where a stream shares the budget, the nodes it was parsed with
+        // decide it for every document, whatever this one holds now.
+        let stream = self.prior.stream_nodes;
+        let first = if stream > 0 { stream } else { self.own_nodes };
+        let Some(budget) = self.limits.get_alias_budget(first) else {
             return Ok(());
         };
         if total <= budget {
@@ -519,15 +574,23 @@ impl<'a, S: Source<'a>> Expander<'a, S> {
         // budget at this point is based on the own nodes before the node
         // too (asked once, O(log n), and only when the budget depends on
         // the count at all).
-        let flat = self.limits.get_alias_budget(0) == self.limits.get_alias_budget(usize::MAX);
-        if !flat && self.nodes_before.is_none() {
-            self.nodes_before = Some(self.src.nodes_before().unwrap_or(0));
-        }
-        let own = self
-            .own_nodes
-            .saturating_add(self.nodes_before.unwrap_or(0));
+        let own = if stream > 0 {
+            stream
+        } else {
+            let flat = self.limits.get_alias_budget(0) == self.limits.get_alias_budget(usize::MAX);
+            if !flat && self.nodes_before.is_none() {
+                self.nodes_before = Some(self.src.nodes_before().unwrap_or(0));
+            }
+            self.own_nodes
+                .saturating_add(self.nodes_before.unwrap_or(0))
+        };
         match self.limits.get_alias_budget(own) {
-            Some(budget) if total > budget => Err(alias_budget_exceeded(budget, own, Some(span))),
+            Some(budget) if total > budget => Err(alias_budget_exceeded(
+                self.per_stream,
+                budget,
+                own,
+                Some(span),
+            )),
             _ => Ok(()),
         }
     }

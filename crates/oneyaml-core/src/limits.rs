@@ -24,13 +24,28 @@
 /// expanding aliases (nodes, and bytes beyond the input; see
 /// [`Limits::alias_byte_budget`]), and the byte budget also bounds what
 /// patches copy and the spaces that edits indent new text with. For reads
-/// they are counted per document and
-/// incrementally from the document's start, so a read of one node never
-/// refuses what the whole document's read accepts. Each document of a
-/// stream has its own budgets: reading a whole stream expands at most the
-/// sum of its documents' budgets, so at most `max_documents` × the largest
-/// one (with `untrusted()` and small documents: 1,000 × 100,000 nodes and
-/// 1,000 × 8 MiB).
+/// they are counted incrementally, so a read of one node never refuses what
+/// the whole document's read accepts.
+///
+/// What the budgets cover depends on the profile the limits come from
+/// ([`Limits::get_alias_budgets_per_stream`]):
+///
+/// * **[`Limits::untrusted()`]**, and every copy of it with bounds changed:
+///   all documents of one stream share one node budget and one byte budget,
+///   each `max(factor × what the stream has given, floor)`. The
+///   `oneyaml::Deserializer` iterator and `ExpansionBudget` count everything
+///   in order, against what they have read so far. A parsed `oneyaml::Stream`
+///   has been given whole: each of its documents counts the most that any one
+///   read, patch or edit of it has counted, and the total is the sum of
+///   those, so reading a document again adds nothing. Its budgets are those
+///   of the stream as parsed, which nothing written into it raises. Patches
+///   count what they copy and indent, single edits what they indent.
+/// * **[`Limits::default()`]** and [`Limits::new()`]: each document has its
+///   own budgets, so reading a whole stream expands at most the sum of its
+///   documents' budgets. A program that keeps every document of a file it
+///   does not trust is not held to one budget under these limits; give it
+///   [`Limits::untrusted()`].
+///
 /// An alias whose whole expansion would exceed a budget is refused before
 /// any of it is replayed, so a refused read costs about the input it read.
 ///
@@ -89,6 +104,8 @@ pub struct Limits {
     alias_bytes_factor: usize,
     alias_bytes_floor: usize,
     alias_bytes_enabled: bool,
+    /// The documents of a stream share the two alias budgets.
+    alias_per_stream: bool,
     max_document_size: usize,
     max_scalar_len: usize,
     max_documents: usize,
@@ -110,6 +127,7 @@ impl Limits {
             alias_bytes_factor: 10,
             alias_bytes_floor: 64 * MIB,
             alias_bytes_enabled: true,
+            alias_per_stream: false,
             max_document_size: 256 * MIB,
             max_scalar_len: 64 * MIB,
             max_documents: usize::MAX,
@@ -129,6 +147,7 @@ impl Limits {
             alias_bytes_factor: 2,
             alias_bytes_floor: 8 * MIB,
             alias_bytes_enabled: true,
+            alias_per_stream: true,
             max_document_size: 16 * MIB,
             max_scalar_len: MIB,
             max_documents: 1000,
@@ -148,6 +167,7 @@ impl Limits {
             alias_bytes_factor: 0,
             alias_bytes_floor: usize::MAX,
             alias_bytes_enabled: false,
+            alias_per_stream: false,
             max_document_size: usize::MAX,
             max_scalar_len: usize::MAX,
             max_documents: usize::MAX,
@@ -167,7 +187,8 @@ impl Limits {
         self
     }
 
-    /// A fixed alias budget: at most `nodes` nodes may be produced by alias
+    /// A fixed alias budget (for a document, or for all documents of a stream:
+    /// see [`Limits`]): at most `nodes` nodes may be produced by alias
     /// expansion (including merge keys through aliases).
     ///
     /// Applies to `Value` and serde only, never to `Document`.
@@ -182,6 +203,9 @@ impl Limits {
     /// A ratio alias budget: `max(factor × own nodes, floor)`, where "own
     /// nodes" is the number of nodes the document itself contains.
     ///
+    /// In limits derived from [`Limits::untrusted()`] one budget covers all
+    /// documents of a stream, and counts the stream's nodes (see [`Limits`]).
+    ///
     /// Applies to `Value` and serde only, never to `Document`.
     #[must_use]
     pub const fn alias_budget_ratio(mut self, factor: usize, floor: usize) -> Self {
@@ -194,8 +218,9 @@ impl Limits {
     /// A fixed alias **byte** budget: at most `bytes` bytes may
     /// be materialised by alias expansion beyond the input.
     ///
-    /// Counted per document, incrementally, by `Value` and serde reads
-    /// (parsing a `Document` expands nothing):
+    /// Counted per document (per stream for limits derived from
+    /// [`Limits::untrusted()`], see [`Limits`]), incrementally, by `Value`
+    /// and serde reads (parsing a `Document` expands nothing):
     ///
     /// * every scalar value, key, and tag that alias expansion copies
     ///   (merge keys through aliases included), in full;
@@ -216,6 +241,8 @@ impl Limits {
     /// entry copies from its neighbour count their line breaks.
     /// One edit has the whole budget, for a document of its length then; the
     /// operations of a patch share one budget, with the text the patch copies.
+    /// Where the documents of a stream share the budget, an edit or patch has
+    /// what the other documents have left of it, for the stream as parsed.
     /// What serializing writes is not counted.
     ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
@@ -233,6 +260,10 @@ impl Limits {
     /// its first content) has been read at the point of the charge, so a
     /// read of one node has the budget the whole read has at the same
     /// place. See [`Limits::alias_byte_budget`] for what is charged.
+    ///
+    /// In limits derived from [`Limits::untrusted()`] one budget covers all
+    /// documents of a stream, and "input bytes" are the stream's (see
+    /// [`Limits`]).
     #[must_use]
     pub const fn alias_byte_budget_ratio(mut self, factor: usize, floor: usize) -> Self {
         self.alias_bytes_factor = factor;
@@ -336,6 +367,10 @@ impl Limits {
 
     /// The alias budget for a document with `own_nodes` nodes, or `None`
     /// when the budget is disabled ([`Limits::unlimited()`]).
+    ///
+    /// Where the documents of a stream share the budget
+    /// ([`Limits::get_alias_budgets_per_stream`]), pass the stream's nodes:
+    /// the result is for all its documents together.
     #[must_use]
     pub const fn get_alias_budget(&self, own_nodes: usize) -> Option<usize> {
         if !self.alias_enabled {
@@ -349,8 +384,27 @@ impl Limits {
         })
     }
 
+    /// Whether the documents of a stream share the alias budgets (nodes and
+    /// bytes), as they do in [`Limits::untrusted()`] and in limits derived
+    /// from it. Changing a bound does not change this. See [`Limits`].
+    ///
+    /// ```
+    /// use oneyaml_core::Limits;
+    ///
+    /// assert!(Limits::untrusted().alias_budget(500_000).get_alias_budgets_per_stream());
+    /// assert!(!Limits::new().alias_budget(500_000).get_alias_budgets_per_stream());
+    /// ```
+    #[must_use]
+    pub const fn get_alias_budgets_per_stream(&self) -> bool {
+        self.alias_per_stream
+    }
+
     /// The alias byte budget after `input_bytes` bytes of the document, or
     /// `None` when it is disabled ([`Limits::unlimited()`]).
+    ///
+    /// Where the documents of a stream share the budget
+    /// ([`Limits::get_alias_budgets_per_stream`]), pass the stream's bytes:
+    /// the result is for all its documents together.
     #[must_use]
     pub const fn get_alias_byte_budget(&self, input_bytes: usize) -> Option<usize> {
         if !self.alias_bytes_enabled {

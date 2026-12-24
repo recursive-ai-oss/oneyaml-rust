@@ -290,7 +290,21 @@ trust completely). Exceeding a limit is an error whose help names the
 setting to raise. The alias budgets count the nodes and bytes that alias
 expansion produces beyond the input, and an alias whose whole expansion
 would exceed a budget is refused before it is replayed, so "billion
-laughs" fails fast. `Document` never expands aliases, and compatibility
+laughs" fails fast.
+
+The byte budget also covers edits and patches: the indentation they write
+(block indentation repeats on every line, so a small value written deep can be
+many times its size) and the bytes a patch copies. Past it the edit is refused
+before the text is built, and the document stays as it was.
+
+A file can hold many documents. With `Limits::untrusted()`, and limits made
+from it, all documents of a stream share one node budget and one byte budget,
+so a file of many documents with many aliases each can be refused although
+each document would be read on its own; raise `Limits::alias_budget` or
+`Limits::alias_byte_budget` if your files are like that. **With the default
+limits each document has its own budgets**, so a program that keeps every
+document of a file is bounded only by their sum: use `untrusted()` for files
+you do not trust. `Document` never expands aliases, and compatibility
 presets never change limits. The values of each profile and how the
 budgets are counted are on
 [`Limits`](https://docs.rs/oneyaml/latest/oneyaml/struct.Limits.html).

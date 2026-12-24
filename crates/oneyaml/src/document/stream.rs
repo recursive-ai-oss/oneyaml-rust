@@ -58,6 +58,15 @@ use crate::error::Error;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// **Alias budgets.** With [`Limits::untrusted()`](crate::Limits::untrusted)
+/// and limits made from it, the documents of a stream share one node budget
+/// and one byte budget, those for the nodes and bytes of the stream as
+/// parsed. Each document counts the most that any one read, patch or edit of
+/// it has counted, and the total is the sum of those, so reading a document
+/// again adds nothing and a document never used costs nothing. A clone, and a
+/// document obtained from the stream, count in the same total. With other
+/// limits each document has its own budgets ([`Limits`](crate::Limits)).
 pub struct Stream {
     /// The stream as one document: owns the tree; [`Stream::document_mut`]
     /// points it at one document.

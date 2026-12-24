@@ -15,7 +15,8 @@
 //! * a `%TAG` tag joined into an enum variant name that names no variant
 //!   costs the joined text (`de/scalar.rs`).
 //!
-//! The budget is per document and incremental, like the node budget:
+//! The budget is per document, or per stream where the limits say so
+//! (`Limits::get_alias_budgets_per_stream`), and incremental, like the node budget:
 //! `Limits::get_alias_byte_budget(bytes of the document read so far)`,
 //! measured from the document's start (its `DocStart` event, `---` or its
 //! first content) to the end of the last source event read. A per-node read
@@ -37,6 +38,33 @@ use oneyaml_core::{Limits, Span, code};
 use crate::de::scalar::VariantMemo;
 use crate::error::Error;
 
+/// What one read, patch or edit counts against the alias budgets: nodes produced by
+/// expansion and bytes.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Used {
+    pub(crate) nodes: usize,
+    pub(crate) bytes: usize,
+}
+
+/// For a read of one document of a parsed stream whose documents share the
+/// budgets; all zero for any other read.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Prior {
+    /// What the other documents count.
+    pub(crate) used: Used,
+    /// The nodes and bytes of the stream as parsed, which the budgets grow
+    /// with.
+    pub(crate) stream_nodes: usize,
+    pub(crate) stream_bytes: usize,
+}
+
+/// What such a read is given, and where it reports what it counted.
+#[derive(Clone, Copy)]
+pub(crate) struct Sharing<'a> {
+    pub(crate) prior: Prior,
+    pub(crate) counted: &'a Cell<Used>,
+}
+
 /// What the parts of one read share: the byte meter (the expander charges
 /// expansion, the deserializer joined variant names) and the variant memo
 /// for typed enums.
@@ -49,9 +77,12 @@ pub(crate) struct ReadShared {
 pub(crate) type SharedRead = Rc<ReadShared>;
 
 impl ReadShared {
-    pub(crate) fn new(limits: &Limits) -> SharedRead {
+    /// `shared`: the read counts for a stream, not for one document alone.
+    pub(crate) fn new(limits: &Limits, shared: bool) -> SharedRead {
+        let mut meter = ByteMeter::new(limits);
+        meter.shared = shared;
         Rc::new(Self {
-            meter: ByteMeter::new(limits),
+            meter,
             variants: RefCell::default(),
         })
     }
@@ -61,6 +92,8 @@ impl ReadShared {
 #[derive(Debug)]
 pub(crate) struct ByteMeter {
     limits: Limits,
+    /// The budget is the one a stream's documents share (for messages).
+    shared: bool,
     /// Bytes charged in the current document.
     spent: Cell<usize>,
     /// Bytes of the current document read so far (what the budget scales
@@ -72,6 +105,7 @@ impl ByteMeter {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self {
             limits: limits.clone(),
+            shared: limits.get_alias_budgets_per_stream(),
             spent: Cell::new(0),
             input: Cell::new(0),
         }
@@ -81,6 +115,15 @@ impl ByteMeter {
     pub(crate) fn reset(&self) {
         self.spent.set(0);
         self.input.set(0);
+    }
+
+    pub(crate) fn spent(&self) -> usize {
+        self.spent.get()
+    }
+
+    /// Bytes other documents of the stream count.
+    pub(crate) fn add_spent(&self, bytes: usize) {
+        self.spent.set(self.spent.get().saturating_add(bytes));
     }
 
     /// `bytes` of the document have been read (monotone).
@@ -102,9 +145,9 @@ impl ByteMeter {
     /// `Y2009` at `span` when they do not.
     pub(crate) fn check(&self, bytes: usize, span: Option<Span>) -> Result<(), Error> {
         match self.budget() {
-            Some(budget) if self.spent.get().saturating_add(bytes) > budget => {
-                Err(alias_byte_budget_exceeded(budget, self.input.get(), span))
-            }
+            Some(budget) if self.spent.get().saturating_add(bytes) > budget => Err(
+                alias_byte_budget_exceeded(self.shared, budget, self.input.get(), span),
+            ),
             _ => Ok(()),
         }
     }
@@ -125,35 +168,56 @@ impl ByteMeter {
 }
 
 /// The `Y2009` limit error (the help names the setting).
-pub(crate) fn alias_byte_budget_exceeded(budget: usize, input: usize, span: Option<Span>) -> Error {
+pub(crate) fn alias_byte_budget_exceeded(
+    shared: bool,
+    budget: usize,
+    input: usize,
+    span: Option<Span>,
+) -> Error {
+    let what = if shared { "stream" } else { "document" };
     Error::new(
         code::ALIAS_BYTE_BUDGET_EXCEEDED,
         format!(
             "expansion (alias copies and `%TAG` prefixes repeated per use) \
              materialises more than {budget} bytes \
-             (after {input} bytes of the document)"
+             (after {input} bytes of the {what})"
         ),
         span,
     )
-    .with_help(help(budget))
+    .with_help(help(budget, scope(shared)))
 }
 
 /// The same limit reached by the indentation an edit or patch would write.
-pub(crate) fn indentation_budget_exceeded(budget: usize, input: usize, span: Span) -> Error {
+pub(crate) fn indentation_budget_exceeded(
+    budget: usize,
+    input: usize,
+    span: Span,
+    shared: bool,
+) -> Error {
+    let what = if shared { "stream" } else { "document" };
     Error::new(
         code::ALIAS_BYTE_BUDGET_EXCEEDED,
         format!(
             "indenting the written text takes more than what is left of {budget} bytes \
-             (for a document of {input} bytes)"
+             (for a {what} of {input} bytes)"
         ),
         Some(span),
     )
-    .with_help(help(budget))
+    .with_help(help(budget, scope(shared)))
 }
 
-fn help(budget: usize) -> String {
+/// What a budget covers, for messages.
+pub(crate) fn scope(shared: bool) -> &'static str {
+    if shared {
+        "for all documents of the stream together"
+    } else {
+        "for this document"
+    }
+}
+
+fn help(budget: usize, scope: &str) -> String {
     format!(
-        "raise Limits::alias_byte_budget (currently {budget} for this document), \
+        "raise Limits::alias_byte_budget (currently {budget} {scope}), \
          or use Limits::unlimited() for fully trusted input"
     )
 }

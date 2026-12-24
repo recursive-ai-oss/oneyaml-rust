@@ -25,6 +25,9 @@ pub(super) struct Loc {
     /// in, which every user of that mapping shares, so it is read but not
     /// written.
     pub merged: bool,
+    /// The location was reached through an alias (or a merge key), or is
+    /// one: what is read there is what an alias stands for.
+    pub through_alias: bool,
     /// The collection the last token stepped into; `None` for the empty
     /// pointer.
     pub parent: Option<Parent>,
@@ -140,7 +143,7 @@ fn descend<'d>(
     token: &str,
     write: bool,
     texts: &mut Texts,
-) -> Result<NodeRef<'d>, PatchError> {
+) -> Result<(NodeRef<'d>, bool), PatchError> {
     let node = container(node, write)?;
     if let Some(map) = node
         .as_mapping()
@@ -150,7 +153,7 @@ fn descend<'d>(
             // A write goes into the node it reaches, and a merged-in node is
             // shared with the other users of the mapping it comes from.
             Some(m) if write && m.merged => Err(merged_error()),
-            Some(m) => Ok(m.value),
+            Some(m) => Ok((m.value, m.merged)),
             None => Err(path_error(format!("no member {}", shown(token)))),
         };
     }
@@ -160,6 +163,7 @@ fn descend<'d>(
     {
         return array_index(token)
             .and_then(|i| seq.get(i))
+            .map(|n| (n, false))
             .ok_or_else(|| path_error(format!("no item {}", shown(token))));
     }
     Err(path_error(format!(
@@ -183,19 +187,30 @@ pub(super) fn locate(
             node: root.map(|r| r.id()),
             key: None,
             merged: false,
+            through_alias: false,
             parent: None,
         });
     };
     let Some(mut cur) = root else {
         return Err(path_error("the document is empty".into()));
     };
+    let mut through_alias = false;
     for token in before {
-        cur = descend(doc, cur, token, write, texts)?;
+        through_alias |= cur.kind() == NodeKind::Alias;
+        let merged;
+        (cur, merged) = descend(doc, cur, token, write, texts)?;
+        through_alias |= merged;
     }
+    through_alias |= cur.kind() == NodeKind::Alias;
     let cur = container(cur, write)?;
     if let Some(map) = cur.as_mapping().filter(|_| cur.kind() == NodeKind::Mapping) {
         let found = find_member(doc, map, last, texts)?;
+        let through_alias = through_alias
+            || found
+                .as_ref()
+                .is_some_and(|m| m.merged || m.value.kind() == NodeKind::Alias);
         return Ok(Loc {
+            through_alias,
             node: found.as_ref().map(|m| m.value.id()),
             key: found.as_ref().map(|m| m.key),
             merged: found.is_some_and(|m| m.merged),
@@ -216,6 +231,7 @@ pub(super) fn locate(
                 node: None,
                 key: None,
                 merged: false,
+                through_alias,
                 parent: Some(Parent {
                     id: cur.id(),
                     is_map: false,
@@ -236,7 +252,9 @@ pub(super) fn locate(
                 None => true,
                 Some(prev) => seq.get(prev).is_some(),
             };
+        let through_alias = through_alias || node.is_some_and(|n| n.kind() == NodeKind::Alias);
         return Ok(Loc {
+            through_alias,
             node: node.map(|n| n.id()),
             key: None,
             merged: false,
