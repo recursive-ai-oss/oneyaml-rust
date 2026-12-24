@@ -245,30 +245,41 @@ fn reads_after_edits() {
     );
 }
 
-/// A deep node reads on a small stack (its `Value` iteratively; a
-/// recursive target is bounded by `max_typed_depth`).
+/// Runs `f` on a thread of its own with a stack of `kib` KiB.
+fn on_stack<T: Send>(kib: usize, f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(kib << 10)
+            .spawn_scoped(scope, f)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
+/// A deep node reads on a small stack: parsing and the `Value` read are
+/// iterative, and a recursive target is bounded by `max_typed_depth`.
 #[test]
 fn deep_nodes_on_a_small_stack() {
-    let run = || {
-        let depth = 1000;
+    let depth = 1000;
+    let settings = Settings::new().limits(Limits::default().max_typed_depth(16));
+    let doc = on_stack(256, || {
         let src = format!("a: {}{}\n", "[".repeat(depth), "]".repeat(depth));
         let doc = Document::parse(src).unwrap();
         let v: Value = doc.get("a").unwrap().deserialize().unwrap();
         assert_eq!(v.depth(), depth);
-        #[derive(Debug, Deserialize)]
-        #[allow(dead_code)]
-        struct Tree(Vec<Tree>);
-        let settings = Settings::new().limits(Limits::default().max_typed_depth(16));
-        let doc = Document::parse_with(doc.to_string(), &settings).unwrap();
-        let e = doc.get("a").unwrap().deserialize::<Tree>().unwrap_err();
-        assert_eq!(e.code(), code::TYPED_DEPTH_EXCEEDED);
-    };
-    std::thread::Builder::new()
-        .stack_size(256 << 10)
-        .spawn(run)
-        .unwrap()
-        .join()
-        .unwrap();
+        Document::parse_with(doc.to_string(), &settings).unwrap()
+    });
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Tree(Vec<Tree>);
+    // The typed read recurses once per level: 256 KiB for what is around it,
+    // and for each of the 16 levels the 13 KiB of an unoptimized build (see
+    // `Limits::max_typed_depth`). Unbounded, 1000 levels would not fit.
+    let e = on_stack(256 + 16 * 13, || {
+        doc.get("a").unwrap().deserialize::<Tree>().unwrap_err()
+    });
+    assert_eq!(e.code(), code::TYPED_DEPTH_EXCEEDED);
 }
 
 /// A node read costs O(the node + what its aliases reach), never

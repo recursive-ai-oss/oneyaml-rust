@@ -110,6 +110,12 @@ fn settings() -> Vec<(&'static str, Settings)> {
                 .honor_version_directive(true)
                 .lenient_inline_colons(true),
         ),
+        // Without the limits that stop the parse, after which the rest of
+        // the input is one piece and there is little left to edit.
+        (
+            "tight_nodes",
+            Settings::new().limits(Limits::new().max_depth(3).max_scalar_len(8)),
+        ),
         (
             "tight_limits",
             Settings::new().limits(
@@ -244,10 +250,12 @@ fn error_nodes_carry_error_diagnostics_in_edited_trees() {
     let texts = suite();
     let mut tally = Tally::default();
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    for (label, s) in settings()
-        .into_iter()
-        .filter(|(l, _)| matches!(*l, "default" | "honor_lenient" | "tight_limits"))
-    {
+    for (label, s) in settings().into_iter().filter(|(l, _)| {
+        matches!(
+            *l,
+            "default" | "honor_lenient" | "tight_nodes" | "tight_limits"
+        )
+    }) {
         for (id, src) in &texts {
             let mut tree = SyntaxTree::parse_with(src.as_str(), &s);
             let mut pool: Vec<Fragment> = Vec::new();

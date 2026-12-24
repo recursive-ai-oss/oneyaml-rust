@@ -320,7 +320,7 @@ impl Limits {
     /// type* such as `struct Tree(Vec<Tree>)` may follow the input.
     ///
     /// serde's visitor model recurses once per such level, so this bounds
-    /// the native stack: measured at about 1.9 KiB per level in release
+    /// the native stack: measured at about 2 to 3 KiB per level in release
     /// builds and about 13 KiB in debug builds (`examples/stack_probe.rs` in
     /// `oneyaml`; the cost depends on the target type). The defaults (128;
     /// 64 untrusted) fit a 2 MiB thread stack in both. **Before raising it,
