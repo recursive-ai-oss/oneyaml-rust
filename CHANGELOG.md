@@ -39,6 +39,8 @@ values of many documents of an untrusted file, upgrade.
   beside blank lines,** which repeat the indentation or the blank lines there:
   many small operations could make a small document very large, up to
   `Limits::max_document_size`.
+- **Patches that replace or move the same text again and again,** which kept
+  every replaced copy until the patch ended.
 - **Files of many documents that use aliases.** Each document had an alias
   budget of its own, so what a program that keeps every document could be made
   to hold grew with the number of documents.
@@ -51,13 +53,14 @@ know:
   `Y2004` or `Y2009`: for example 1,000 documents that each use an alias of a
   five-entry mapping 10 times. Nothing changes with the default limits.
   Details, and which limit to raise, are under *Changed*.
-- **A very large edit can now be refused:** an edit or patch that would indent
-  what it writes by more than the alias byte budget (by default at least 64 MiB
-  of spaces, 8 MiB with `Limits::untrusted()`) returns `Y2009`. If your program
-  lowered `Limits::alias_byte_budget`, leave room in it for indentation: with
-  `alias_byte_budget(0)`, meant to forbid aliases, inserting a nested value or
-  a `set_leading` comment in a nested place is now refused too. Details are
-  under *Changed*.
+- **A very large edit or patch can now be refused** with `Y2009`: one that
+  would indent what it writes by more than the alias byte budget (by default at
+  least 64 MiB of spaces, 8 MiB with `Limits::untrusted()`), and a patch that
+  replaces or moves more bytes of text in all than the budget and than twice
+  the document's length. If your program lowered `Limits::alias_byte_budget`,
+  leave room in it for indentation: with `alias_byte_budget(0)`, meant to
+  forbid aliases, inserting a nested value or a `set_leading` comment in a
+  nested place is now refused too. Details are under *Changed*.
 - **Reading after an edit is fast again.** If your program edits a document
   and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
   take several times as long as 1.2.0, and longer still when patches are
@@ -100,6 +103,8 @@ know:
   it.
 - `Limits::get_alias_budgets_per_stream`: whether the documents of a stream
   share the alias budgets.
+- `oneyaml_syntax::tree::SyntaxTree::group_replaced_bytes`: the bytes of text
+  the open edit groups have removed or replaced.
 
 ### Changed
 
@@ -153,6 +158,14 @@ know:
   `untrusted()`, more than 8 MiB of spaces is, for example, 100,000 one-line
   items at 42 levels of two-space nesting. If you need such an edit, raise
   `Limits::alias_byte_budget`.
+
+  A patch also keeps the text its operations replace or move until it ends,
+  so repeating one operation could hold many copies of it while the document
+  stayed the same size. A patch that replaces or moves more bytes in all than
+  the alias byte budget, and than twice the document's length when it starts,
+  is now refused with `Y2009` too, and changes nothing.
+  This is a separate count for each patch. Single calls such as `set` or
+  `move_entry` are not held to it.
 
   Not counted: indentation that text already had, the single line that an
   anchor or alias edit indents, the blank lines you ask for with

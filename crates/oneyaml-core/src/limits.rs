@@ -191,7 +191,9 @@ impl Limits {
     /// see [`Limits`]): at most `nodes` nodes may be produced by alias
     /// expansion (including merge keys through aliases).
     ///
-    /// Applies to `Value` and serde only, never to `Document`.
+    /// Applies to `Value` and serde reads; parsing a `Document` expands
+    /// nothing. Where the documents of a stream share the budget, the nodes a
+    /// patch writes out from aliases count too.
     #[must_use]
     pub const fn alias_budget(mut self, nodes: usize) -> Self {
         self.alias_factor = 0;
@@ -206,7 +208,7 @@ impl Limits {
     /// In limits derived from [`Limits::untrusted()`] one budget covers all
     /// documents of a stream, and counts the stream's nodes (see [`Limits`]).
     ///
-    /// Applies to `Value` and serde only, never to `Document`.
+    /// Applies to what [`Limits::alias_budget`] applies to.
     #[must_use]
     pub const fn alias_budget_ratio(mut self, factor: usize, floor: usize) -> Self {
         self.alias_factor = factor;
@@ -244,6 +246,11 @@ impl Limits {
     /// Where the documents of a stream share the budget, an edit or patch has
     /// what the other documents have left of it, for the stream as parsed.
     /// What serializing writes is not counted.
+    ///
+    /// A patch also keeps the text its operations replace or move until it
+    /// ends. That text may not pass the budget either, or twice the
+    /// document's length when the patch starts where that is more: a separate
+    /// count for each patch, added to nothing else.
     ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
     /// Independent of [`Limits::alias_budget`], which counts nodes.

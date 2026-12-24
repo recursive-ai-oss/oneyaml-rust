@@ -295,7 +295,9 @@ laughs" fails fast.
 The byte budget also covers edits and patches: the indentation they write
 (block indentation repeats on every line, so a small value written deep can be
 many times its size) and the bytes a patch copies. Past it the edit is refused
-before the text is built, and the document stays as it was.
+before all of the text is built, and the document stays as it was. A patch
+also keeps the text it replaces or moves until it ends, and that text is held
+to the same budget, or to twice the document's length where that is more.
 
 A file can hold many documents. With `Limits::untrusted()`, and limits made
 from it, all documents of a stream share one node budget and one byte budget,

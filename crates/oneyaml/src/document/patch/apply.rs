@@ -3,7 +3,7 @@
 use super::locate::{Loc, locate, merged_error};
 use super::textindex::Texts;
 use super::{PatchError, PatchErrorKind, PatchOp, Pointer};
-use crate::construct::budget::{Prior, Used};
+use crate::construct::budget::{Prior, Used, kept_text_budget_exceeded};
 use crate::document::{Document, EditError, NodeId};
 use crate::value::Value;
 
@@ -22,6 +22,8 @@ pub(super) struct Run {
     /// what the stream was when the patch began.
     stream: Option<(usize, Prior)>,
     max_document: usize,
+    /// The bytes of replaced text the patch may keep (`None`: any).
+    kept: Option<usize>,
     /// The key indexes of the mappings the patch looks at.
     pub(super) texts: Texts,
 }
@@ -47,6 +49,11 @@ impl Run {
             node_budget: stream.and_then(|(_, p)| limits.get_alias_budget(p.stream_nodes)),
             stream,
             max_document: limits.get_max_document_size(),
+            // Never under twice the document, so that a budget lowered to
+            // forbid aliases still lets a patch replace and remove.
+            kept: limits
+                .get_alias_byte_budget(len)
+                .map(|budget| budget.max(len.saturating_mul(2))),
             texts: Texts::new(doc),
         }
     }
@@ -127,6 +134,22 @@ impl Run {
         doc.indent.take();
     }
 
+    /// A patch is undone as a whole, so the text its operations replace or
+    /// move is kept until it ends: repeated operations hold many copies
+    /// though the document does not grow. That text is held to the alias byte
+    /// budget too, or twice the document where that is more, by itself: it
+    /// is freed with the patch, so it is neither added to what the patch
+    /// spent nor counted for a stream.
+    pub(super) fn check_kept(&self, doc: &Document) -> Result<(), PatchError> {
+        match self.kept {
+            Some(kept) if doc.tree().group_replaced_bytes() > kept => {
+                let e = kept_text_budget_exceeded(kept, doc.span());
+                Err(EditError::rejected(&e).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Counts the indentation that edit wrote, one byte for each space.
     pub(super) fn settle(&mut self, doc: &mut Document) {
         self.copied = self.copied.saturating_add(doc.indent.take());
@@ -200,7 +223,8 @@ pub(super) fn apply_ops_in(
         run.arm(doc);
         let done = apply_op(doc, run, op);
         run.settle(doc);
-        done.map_err(|e| e.in_op(i, op.name()))?;
+        done.and_then(|()| run.check_kept(doc))
+            .map_err(|e| e.in_op(i, op.name()))?;
     }
     Ok(())
 }

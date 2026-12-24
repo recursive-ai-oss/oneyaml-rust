@@ -681,8 +681,17 @@ impl Document {
     /// The operations run inside one edit group of the syntax tree: every
     /// accepted edit records an undo entry, and a failure undoes them latest
     /// first. No copy of the document is made, so a patch costs what its edits
-    /// cost plus one small record per edit, and a failed patch costs the same
-    /// again to undo. A patch of `test` operations only reads.
+    /// cost plus, until it ends, one small record per edit and the text the
+    /// edits replaced, and a failed patch costs the same again to undo. A
+    /// patch of `test` operations only reads.
+    ///
+    /// Because that text is kept, a patch that replaces or moves more bytes in
+    /// all than the alias byte budget
+    /// ([`Limits::alias_byte_budget`](crate::Limits::alias_byte_budget), for a
+    /// document of this length), and than twice the document's length when it
+    /// starts, is refused with `Y2009` and changes nothing,
+    /// although the document would not have grown: the same large value moved
+    /// there and back many times, for example.
     ///
     /// ```
     /// use oneyaml::{Document, Patch, PatchErrorKind};

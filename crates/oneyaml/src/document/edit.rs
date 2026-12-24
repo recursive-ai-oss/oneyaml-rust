@@ -3174,10 +3174,14 @@ impl Document {
                 (SlotKind::Own { col }, None) => render.own(v, col)?,
                 (SlotKind::Flow, None) => render.flow(v)?,
             };
+            // Whether a line that takes its own indentation was added to
+            // what the renderer counted.
+            let mut padded = false;
             let text = match anchor {
                 None => text,
                 Some(a) => match slot.kind {
                     SlotKind::SeqItem { col } if compact && forced.is_none() => {
+                        padded = true;
                         let rest = text.strip_prefix(' ').ok_or(EditError::Internal)?;
                         format!(" {a}{nl}{}{rest}", sp(col.saturating_add(2)))
                     }
@@ -3187,6 +3191,7 @@ impl Document {
                         format!(" {a}{text}")
                     }
                     SlotKind::Own { col } if compact && forced.is_none() => {
+                        padded = true;
                         format!("{a}{nl}{}{text}", sp(col))
                     }
                     SlotKind::Own { .. } | SlotKind::Flow => format!("{a} {text}"),
@@ -3243,6 +3248,7 @@ impl Document {
                             if trailing {
                                 return Err(refuse());
                             }
+                            padded = true;
                             header_text(slot.kind, &text, &c, nl).ok_or_else(bad)?
                         }
                         _ if content_after => return Err(refuse()),
@@ -3250,6 +3256,7 @@ impl Document {
                         // the entry's goes on the key's (or dash's) line, the
                         // value below it (`k: # c⏎  7 # d`).
                         SlotKind::MapValue { col } | SlotKind::SeqItem { col } if trailing => {
+                            padded = true;
                             format!(
                                 "{c}{nl}{}{}",
                                 sp(col.saturating_add(2)),
@@ -3264,6 +3271,9 @@ impl Document {
                     }
                 }
             };
+            if padded {
+                render.charge(&text, 0, 0)?;
+            }
             // Content that ends its line (a block scalar's text ends with
             // its line break) is replaced through the line's end,
             // old or new.

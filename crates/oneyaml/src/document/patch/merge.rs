@@ -219,6 +219,7 @@ pub(super) fn apply_merge_in(
         run.arm(doc);
         let done = step(doc, &mut run.texts, &mut stack);
         run.settle(doc);
+        let done = done.and_then(|()| run.check_kept(doc).map_err(|e| (e, None)));
         done.map_err(|(e, key)| {
             let pointer = pointer_of(&stack, key);
             e.at_default(&pointer)

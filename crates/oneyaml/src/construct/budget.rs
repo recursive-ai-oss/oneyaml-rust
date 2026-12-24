@@ -187,6 +187,23 @@ pub(crate) fn alias_byte_budget_exceeded(
     .with_help(help(budget, scope(shared)))
 }
 
+/// The same limit reached by the text a patch replaces and keeps until it
+/// ends.
+pub(crate) fn kept_text_budget_exceeded(limit: usize, span: Span) -> Error {
+    Error::new(
+        code::ALIAS_BYTE_BUDGET_EXCEEDED,
+        format!(
+            "the patch replaces or moves more than {limit} bytes of text, \
+             which is kept until it ends"
+        ),
+        Some(span),
+    )
+    .with_help(format!(
+        "raise Limits::alias_byte_budget above {limit} bytes, \
+         or use Limits::unlimited() for fully trusted input"
+    ))
+}
+
 /// The same limit reached by the indentation an edit or patch would write.
 pub(crate) fn indentation_budget_exceeded(
     budget: usize,

@@ -141,7 +141,7 @@ impl<'m> Render<'m> {
 
     /// Claims the indentation of `text` with its lines after the first moved
     /// `by` to the right, and `first` for its first line.
-    fn charge(&self, text: &str, by: usize, first: usize) -> Result<(), EditError> {
+    pub(super) fn charge(&self, text: &str, by: usize, first: usize) -> Result<(), EditError> {
         // Not worth counting when no text of this length could pass.
         let most = text.len().saturating_mul(by.saturating_add(1));
         if !self.allowance.summed && most.saturating_add(first) <= self.allowance.room {

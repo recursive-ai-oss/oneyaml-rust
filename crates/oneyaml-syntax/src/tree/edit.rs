@@ -521,6 +521,8 @@ struct Undo {
     errors: usize,
     /// Warnings this edit dropped.
     dropped: Vec<(u32, u32)>,
+    /// The bytes of the text the edit removed.
+    replaced: usize,
 }
 
 /// The open edit groups of a tree: their accepted edits, each
@@ -529,6 +531,8 @@ struct Undo {
 pub(super) struct Group {
     depth: usize,
     log: Vec<(Undo, Vec<u32>)>,
+    /// The bytes of the text the logged edits removed.
+    replaced: usize,
 }
 
 /// The mark of an open edit group ([`SyntaxTree::begin_group`]): pass it
@@ -2903,6 +2907,7 @@ impl SyntaxTree {
         if self.group.depth > 0 {
             // Nothing is merged or released while a group
             // is open, so every logged undo record stays exact.
+            self.group.replaced = self.group.replaced.saturating_add(undo.replaced);
             self.group.log.push((undo, seams));
             return;
         }
@@ -2968,6 +2973,7 @@ impl SyntaxTree {
         self.check_mark(mark)?;
         self.group.depth = self.group.depth.saturating_sub(1);
         if self.group.depth == 0 {
+            self.group.replaced = 0;
             let log = std::mem::take(&mut self.group.log);
             for (_, seams) in &log {
                 self.coalesce(seams);
@@ -2998,6 +3004,7 @@ impl SyntaxTree {
         let undone = self.group.log.split_off(mark.at);
         self.group.depth = self.group.depth.saturating_sub(1);
         for (undo, _) in undone.into_iter().rev() {
+            self.group.replaced = self.group.replaced.saturating_sub(undo.replaced);
             self.undo(undo)?;
         }
         match self.edits.as_deref_mut() {
@@ -3016,6 +3023,15 @@ impl SyntaxTree {
             }
         }
         Ok(())
+    }
+
+    /// The bytes of text removed or replaced by the edits of the open
+    /// groups. The tree keeps what they removed until the outermost group
+    /// ends, so a caller that makes many edits in one group can bound this.
+    /// 0 when no group is open. O(1).
+    #[must_use]
+    pub fn group_replaced_bytes(&self) -> usize {
+        self.group.replaced
     }
 
     /// `true` while an edit group is open.
@@ -3295,6 +3311,7 @@ impl SyntaxTree {
             next_slot: self.edits.as_deref().map_or(0, |e| e.next_slot),
             documents: self.documents,
             errors: self.errors,
+            replaced: removed_bytes,
             ..Undo::default()
         };
         let plan = Plan {
