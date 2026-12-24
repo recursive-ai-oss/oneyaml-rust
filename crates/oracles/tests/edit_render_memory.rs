@@ -274,3 +274,80 @@ fn code_of(message: &str) -> &'static str {
         ""
     }
 }
+
+/// Comment lines written again at a new column, new flow items on lines of
+/// their own and copied blank lines: each multiplies, and is refused before
+/// the text is built.
+#[test]
+fn lines_written_again_over_the_budget_are_not_built() {
+    const LINES: usize = 20_000;
+    // What an edit holds for each byte of a document of one-byte comments
+    // (their handles and owners), far under the thousands of bytes each
+    // would take written at the new column.
+    const PER_BYTE: u64 = 600;
+    let p = " ".repeat(4_000);
+    let comments = "#\n".repeat(LINES);
+    // More line breaks than the budget in one copy.
+    let blanks = "\n".repeat(600_000);
+    let one = || Value::from(vec![Value::from(1)]);
+    let cases = [
+        (
+            "add before the first entry",
+            format!("a:\n{p}  #\n{comments}{p}- 1\n"),
+            vec![PatchOp::add("/a/0", one())],
+        ),
+        (
+            "remove",
+            format!("a:\n{p}- 0\n{p}-\n{p}    - 1\n{p}- 3\n{p}  #\n{comments}{p}- 2\n"),
+            vec![PatchOp::remove("/a/2")],
+        ),
+        (
+            "flow items",
+            format!("a: [1,\n{p}# c\n{p}2]\n"),
+            (0..2_000)
+                .map(|i| PatchOp::add(format!("/a/{}", i + 1), Value::from(1)))
+                .collect(),
+        ),
+        (
+            "blank lines",
+            format!("a:\n- 1\n{blanks}- 2\n"),
+            (0..100)
+                .map(|_| PatchOp::add("/a/1", Value::from(3)))
+                .collect(),
+        ),
+    ];
+    for (name, src, ops) in cases {
+        let patch = Patch::new(ops);
+        let peak = refused(name, &src, INDENT, |d| match d.apply_patch(&patch) {
+            Ok(()) => "accepted".into(),
+            Err(e) => format!("{} {e}", code_of(&e.to_string())),
+        });
+        let allowed = INDENT.for_text + PER_BYTE * src.len() as u64;
+        assert!(peak <= allowed, "{name}: {peak} over {allowed}");
+    }
+    // The same through the edits of a removed entry and of a move.
+    let src = format!("s:\n- 0\n-\n{comments}  x: 1\nt:\n{p}- 1\n");
+    let mut doc = parse(&src, INDENT);
+    let removed = doc.get_mut("s").unwrap().remove_at(1).unwrap();
+    let before = doc.to_string();
+    let mut message = String::new();
+    let mut target = doc.get_mut("t").unwrap();
+    let peak = allocation_counter::measure(|| {
+        message = match target.insert_removed(removed) {
+            Ok(_) => "accepted".into(),
+            Err(e) => err(Err(e.into_parts().0)),
+        };
+    })
+    .bytes_max;
+    assert!(message.contains(INDENT.code), "{message}");
+    assert_eq!(doc.to_string(), before);
+    let allowed = INDENT.for_text + PER_BYTE * src.len() as u64;
+    assert!(peak <= allowed, "insert_removed: {peak} over {allowed}");
+
+    let src = format!("a:\n{p}  #\n{comments}{p}- 3\n{p}- z: 1\n");
+    let peak = refused("move_entry", &src, INDENT, |d| {
+        err(d.get_mut("a").unwrap().move_entry(1, 0))
+    });
+    let allowed = INDENT.for_text + PER_BYTE * src.len() as u64;
+    assert!(peak <= allowed, "move_entry: {peak} over {allowed}");
+}

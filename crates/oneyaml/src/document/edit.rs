@@ -37,7 +37,7 @@ use super::anchors::{Names, Removal};
 use super::carry::{self, Carry, Expect, Rel, Want, Window};
 use super::ckeys;
 use super::comments as cm;
-use super::indent::{Allowance, indentation, over_budget};
+use super::indent::{self, Allowance, over_budget};
 use super::key::{self, AsKey, KeyArg};
 use super::path_arg::{self, IntoPath};
 use super::place::{self, Coll, SlotKind};
@@ -154,42 +154,100 @@ fn unsupported(reason: &'static str) -> EditError {
     }
 }
 
-/// The least bytes `r` takes written in a block collection at column `col`,
-/// its value's lines moved to column `target`: the text as re-indented, and
-/// the comment lines, each moved as far as the entry or written at `col`.
-fn moved_len(r: &Removed, col: usize, target: usize) -> usize {
-    r.lead
-        .iter()
-        .chain(&r.tail)
-        .map(|l| {
-            let t = l.trim_start_matches(' ');
-            if t.trim().is_empty() {
-                return 0;
-            }
-            let indent = l.len().saturating_sub(t.len());
-            let moved = moved_col(indent, r.entry_col, col);
-            t.len().saturating_add(moved.min(col))
-        })
-        .fold(
-            render::reindented_len(&r.text, r.col, target),
-            usize::saturating_add,
-        )
+/// How an insertion writes its text on one try.
+#[derive(Clone, Copy)]
+struct Attempt {
+    /// Multi-line strings as one-line flow text.
+    flat: bool,
+    /// Comment lines at the entry's column.
+    at_col: bool,
+    /// The new entry goes before the first one.
+    first: bool,
 }
 
-/// The spaces that start the lines of `r` written in a block collection at
-/// column `col`, its value's lines moved to column `target`.
-fn moved_indentation(r: &Removed, col: usize, target: usize) -> usize {
+/// The least bytes `r` takes written in a block collection at column `col`,
+/// its value's lines moved to column `target`: the text as re-indented, the
+/// comment lines, each moved as far as the entry or written at `col`, and
+/// the lines between `-` and the value when `head` writes them.
+fn moved_len(r: &Removed, col: usize, target: usize, head: Option<&str>) -> usize {
+    let comments = r.lead.iter().chain(&r.tail).map(|l| {
+        let t = l.trim_start_matches(' ');
+        if t.trim().is_empty() {
+            return 0;
+        }
+        let indent = l.len().saturating_sub(t.len());
+        let moved = moved_col(indent, r.entry_col, col);
+        t.len().saturating_add(moved.min(col))
+    });
+    let head = carry::split_keep(head.unwrap_or(""))
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let rest = l.trim_start_matches(' ');
+            let n = l.len().saturating_sub(rest.len());
+            let n = if i == 0 {
+                n
+            } else {
+                moved_col(n, r.entry_col, col)
+            };
+            n.saturating_add(rest.len())
+        });
+    comments.chain(head).fold(
+        render::reindented_len(&r.text, r.col, target),
+        usize::saturating_add,
+    )
+}
+
+/// The indentation `r` gains, written in a block collection at column `col`,
+/// its value's lines moved to column `target`, over what its lines had where
+/// they were taken from. `at_col`: its comment lines are written at `col`;
+/// `head`: the lines between `-` and the value that are written.
+fn moved_indentation(
+    r: &Removed,
+    col: usize,
+    target: usize,
+    at_col: bool,
+    head: Option<&str>,
+) -> usize {
+    let spaces = |l: &str| l.len().saturating_sub(l.trim_start_matches(' ').len());
+    let comment = |l: &str, lead: bool| {
+        let t = l.trim_start_matches([' ', '\t']);
+        if t.trim().is_empty() {
+            return 0;
+        }
+        if lead && at_col && t.starts_with('#') {
+            return col.saturating_sub(l.len().saturating_sub(t.len()));
+        }
+        moved_col(spaces(l), r.entry_col, col).saturating_sub(spaces(l))
+    };
     let comments = r
         .lead
         .iter()
-        .chain(&r.tail)
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let indent = l.len().saturating_sub(l.trim_start_matches(' ').len());
-            moved_col(indent, r.entry_col, col)
-        });
-    let value = indentation(&r.text, |n| moved_col(n, r.col, target));
-    comments.fold(col.saturating_add(value), usize::saturating_add)
+        .map(|l| comment(l, true))
+        .chain(r.tail.iter().map(|l| comment(l, false)));
+    let head = carry::split_keep(head.unwrap_or(""))
+        .into_iter()
+        .skip(1)
+        .map(|l| moved_col(spaces(l), r.entry_col, col).saturating_sub(spaces(l)));
+    // As `reindent` writes them: a comment line indented too little to move
+    // left goes to the new column.
+    let value = r.text.split(['\n', '\r']).skip(1).map(|l| {
+        let n = spaces(l);
+        let by = r.col.saturating_sub(target);
+        if l.is_empty() {
+            0
+        } else if target >= r.col {
+            target.saturating_sub(r.col)
+        } else if n >= by || n == l.len() {
+            0
+        } else {
+            target.saturating_sub(n)
+        }
+    });
+    comments
+        .chain(head)
+        .chain(value)
+        .fold(col.saturating_sub(r.entry_col), usize::saturating_add)
 }
 
 /// Column `c` moved as far as column `from` moves to `to`.
@@ -1374,7 +1432,7 @@ impl Document {
     /// The indentation the edit in hand may write.
     pub(super) fn allowance(&self) -> Allowance {
         let input = self.span().len();
-        let (budget, room, summed) = match self.indent.patch {
+        let (budget, room, summed) = match self.indent.left() {
             Some((budget, room)) => (budget, room, true),
             None => match self.settings().get_limits().get_alias_byte_budget(input) {
                 Some(budget) => (budget, budget, false),
@@ -1387,6 +1445,43 @@ impl Document {
             input,
             summed,
         }
+    }
+
+    /// Counts `extra` bytes that an insertion writes besides `body`, whose
+    /// first line goes at column `col`: refused past the indentation budget.
+    /// (The rendering counted `body`, unless it was too short to matter.)
+    fn claim_extra(&self, body: &str, col: usize, extra: usize, at: Span) -> Result<(), EditError> {
+        if extra == 0 {
+            return Ok(());
+        }
+        let allowed = self.allowance();
+        let written = match self.indent.noted() {
+            Some(n) => n,
+            None => {
+                let most = body.len().saturating_add(col).saturating_add(extra);
+                if !allowed.summed && most <= allowed.room {
+                    return Ok(());
+                }
+                col.saturating_add(indent::indentation(body, |n| n))
+            }
+        };
+        let total = written.saturating_add(extra);
+        if total > allowed.room {
+            return Err(indent::refuse(allowed, at));
+        }
+        self.indent.note(total);
+        Ok(())
+    }
+
+    /// Refuses `old` bytes of the text replaced by `new`, before they are
+    /// built, where the tree would refuse the result for its size.
+    fn check_rewrite(&self, old: usize, new: usize, at: Span) -> Result<(), EditError> {
+        let total = self.tree().root().span().len();
+        let after = total.saturating_sub(old).saturating_add(new);
+        if after > total && after > self.settings().get_limits().get_max_document_size() {
+            return Err(too_large(at));
+        }
+        Ok(())
     }
 
     /// The renderer for new content in `context` (style inference);
@@ -3388,8 +3483,13 @@ impl Document {
         col: usize,
         key: Option<&str>,
         payload: Payload<'_>,
-        flat: bool,
+        attempt: Attempt,
     ) -> Result<String, EditError> {
+        let Attempt {
+            flat,
+            at_col,
+            first,
+        } = attempt;
         // New strings are written the way the document writes its own: a key
         // stays plain when the document's schema reads it as a string, and
         // new strings take the quotes of the strings beside them.
@@ -3413,9 +3513,10 @@ impl Document {
         let render = self.render(Some(coll), flat, layout)?;
         let render = render.with_quotes(key_quote, value_quote);
         let flow = kind.is_flow();
-        // A block insertion only adds lines: the text there now is in the
-        // tree with the new lines, whatever it rewrites afterwards.
-        let render = if flow {
+        // A block insertion adds lines: the text there now is in the tree
+        // with them. The exception is that retry, which can strip
+        // indentation from the old first entry's comments.
+        let render = if flow || (at_col && first) {
             render
         } else {
             render.beside(self.tree().root().span().len())
@@ -3584,8 +3685,9 @@ impl Document {
                             Some(_) if !is_map && !r.flow => moved_col(r.col, r.entry_col, col),
                             _ => target,
                         };
-                        render.claim(moved_indentation(r, col, at))?;
-                        render.check_size(moved_len(r, col, at))?;
+                        let head = r.head.as_deref().filter(|_| !is_map && !r.flow);
+                        render.claim(moved_indentation(r, col, at, at_col, head))?;
+                        render.check_size(moved_len(r, col, at, head))?;
                     }
                     reindent(&r.text, r.col, target).ok_or_else(|| {
                         unsupported("the removed text cannot be re-indented there")
@@ -3697,6 +3799,7 @@ impl Document {
         level: u8,
     ) -> Result<TreeId, EditError> {
         self.prepare()?;
+        self.indent.reset();
         let ck_before = self.serial;
         let blanks = level == 0;
         /// The steps of an insertion.
@@ -3820,7 +3923,14 @@ impl Document {
                 _ => 0,
             };
             let map = kind.is_map();
-            let body = self.payload_text(coll, kind, col, key, payload, flat)?;
+            let first = before.is_some() && prev.is_none();
+            let at_col = level >= 2;
+            let attempt = Attempt {
+                flat,
+                at_col,
+                first,
+            };
+            let body = self.payload_text(coll, kind, col, key, payload, attempt)?;
             let nl = self.nl();
             let pad = sp(col);
             // The comments a re-inserted entry brings back.
@@ -4011,7 +4121,7 @@ impl Document {
                         }
                     };
                     let mut lead = keep(carry::shift_lines(&r.lead, r.entry_col, col));
-                    if level >= 2 {
+                    if at_col {
                         for l in &mut lead {
                             let t = l.trim_start_matches([' ', '\t']);
                             if t.starts_with('#') {
@@ -4033,6 +4143,11 @@ impl Document {
                             .map_or(0, |t| self.blank_lines_above(carry::line_head(t))),
                         None => 0,
                     };
+                    // (A flow collection takes none.)
+                    if !kind.is_flow() {
+                        let breaks = n.saturating_mul(nl.len());
+                        self.claim_extra(&body, col, breaks, coll.span())?;
+                    }
                     (vec![String::new(); n], Vec::new())
                 }
             };
@@ -4111,6 +4226,11 @@ impl Document {
                         map,
                     )?)
                 } else if let Some((head, indent, comma)) = line_put {
+                    let gained = match payload {
+                        Payload::Removed(r) => indent.saturating_sub(r.entry_col),
+                        _ => indent,
+                    };
+                    self.claim_extra("", 0, gained, coll.span())?;
                     let line = match &before {
                         Some(_) => format!("{}{body},{nl}", sp(indent)),
                         None if comma => format!("{}{body}{nl}", sp(indent)),
@@ -4231,18 +4351,15 @@ impl Document {
                     // below the new entry, a deeper one would read as its
                     // footer (rule 6): as a fallback they are written at
                     // the entry's column, owners unchanged.
-                    let pre_text = if level >= 2 {
-                        let mut out = String::with_capacity(pre_text.len());
-                        for l in carry::split_keep(&pre_text) {
-                            let t = l.trim_start_matches([' ', '\t']);
-                            if t.starts_with('#') {
-                                out.push_str(&sp(col));
-                                out.push_str(t);
-                            } else {
-                                out.push_str(l);
-                            }
-                        }
-                        out
+                    let pre_text = if at_col {
+                        let (gained, len) = indent::comments_measure(&pre_text, col);
+                        self.claim_extra(&body, col, gained, coll.span())?;
+                        let new = len
+                            .saturating_add(body.len())
+                            .saturating_add(lead.iter().map(String::len).sum())
+                            .saturating_add(tail.iter().map(String::len).sum());
+                        self.check_rewrite(pre_text.len(), new, coll.span())?;
+                        indent::comments_at(&pre_text, col)
                     } else {
                         pre_text
                     };
@@ -4693,7 +4810,12 @@ impl Document {
                 Payload::Merge(targets) => self.check_uses(targets, point)?,
                 Payload::Value(_) | Payload::Entry(..) | Payload::Null(_) => {}
             }
-            let entry = self.payload_text(p, Coll::FlowMap, 0, key, payload, flat)?;
+            let attempt = Attempt {
+                flat,
+                at_col: false,
+                first: false,
+            };
+            let entry = self.payload_text(p, Coll::FlowMap, 0, key, payload, attempt)?;
             let old = p.text();
             let text = if append {
                 format!("{{{old}, {entry}}}")
@@ -5204,6 +5326,7 @@ impl Document {
         let owned_set: HashSet<TreeId> = owned.iter().copied().collect();
         let mut next_lead = None;
         let mut flow_lines = None;
+        let mut gained = 0;
         let (new, moved) = self.atomic(|d| {
             // The entry's own lines after it, then above it (whole lines of
             // trivia, each a local edit), then the entry.
@@ -5293,12 +5416,13 @@ impl Document {
                 None
             };
             if let Some((n, col)) = next_at {
-                d.reindent_lead_lines(n, col)?;
+                gained = d.reindent_lead_lines(n, col)?;
             }
             d.keep_tail_values()?;
             let moved = d.check_window(window, &carry.rest, &[])?;
             Ok((new, moved))
         })?;
+        self.indent.keep(gained);
         self.forget_explicit(&owned);
         self.carry_explicit(&moved, &[], &[], None);
         // The comments outside the entry it recorded may have been
@@ -5554,14 +5678,15 @@ impl Document {
 
     /// The comment lines right above node `n` (its leading ones, after a
     /// removal) written again at column `col`: same texts, blank
-    /// lines kept, new handles. Nothing when there are none.
-    fn reindent_lead_lines(&mut self, n: TreeId, col: usize) -> Result<(), EditError> {
-        let (range, text) = {
+    /// lines kept, new handles. Nothing when there are none. Returns the
+    /// spaces the lines gained, counted against the indentation budget.
+    fn reindent_lead_lines(&mut self, n: TreeId, col: usize) -> Result<usize, EditError> {
+        let (range, text, gained) = {
             let node = self.tree().get(n).map_err(|_| EditError::StaleNode)?;
             let first = cm::first_token(node).ok_or(EditError::Internal)?;
             let head = carry::line_head(first);
             if !cm::line_start(head) {
-                return Ok(());
+                return Ok(0);
             }
             // Back over whole trivia lines (a loop).
             let mut from: Option<TreeNode<'_>> = None;
@@ -5586,30 +5711,27 @@ impl Document {
                 }
             }
             let (Some(a), Some(b)) = (from, last) else {
-                return Ok(());
+                return Ok(0);
             };
             if carry::siblings(a, b).is_none() {
-                return Ok(());
+                return Ok(0);
             }
             let old = place::range_text(a, b);
-            let mut out = String::with_capacity(old.len());
-            for l in carry::split_keep(&old) {
-                let t = l.trim_start_matches([' ', '\t']);
-                if t.starts_with('#') {
-                    out.push_str(&sp(col));
-                    out.push_str(t);
-                } else {
-                    out.push_str(l);
-                }
+            let (gained, len) = indent::comments_measure(&old, col);
+            let allowed = self.allowance();
+            if gained > allowed.room {
+                return Err(indent::refuse(allowed, node.span()));
             }
+            self.check_rewrite(old.len(), len, node.span())?;
+            let out = indent::comments_at(&old, col);
             if out == old {
-                return Ok(());
+                return Ok(0);
             }
-            ((a.id(), b.id()), out)
+            ((a.id(), b.id()), out, gained)
         };
         let frag = self.trivia_fragment(&text)?;
         self.t_replace(range.0, range.1, frag, false)?;
-        Ok(())
+        Ok(gained)
     }
 
     /// Whole lines of trivia `lines` (each ending with a line break) as
@@ -6197,7 +6319,17 @@ impl Document {
         // group, so a refused re-insertion undoes the removal exactly,
         // whatever its steps moved.
         let spaced = self.bracket_line_space(coll_id).is_some();
-        self.atomic(|d| {
+        // One edit, one budget: the removal and the insertion share it, as
+        // the steps of a patch do (inside a patch, they share the patch's).
+        let own = self.indent.patch.is_none();
+        if own {
+            let budget = self
+                .settings()
+                .get_limits()
+                .get_alias_byte_budget(self.span().len());
+            self.indent.patch = budget.map(|b| (b, b));
+        }
+        let moved = self.atomic(|d| {
             let (mut removed, _) = d.op_remove_any(coll_id, from, false, false)?;
             // Re-inserted right away: its referenced aliases are the runs
             // recorded (an O(log k) rule 8 check).
@@ -6215,7 +6347,12 @@ impl Document {
                 }
             }
             Ok(())
-        })
+        });
+        if own {
+            self.indent.take();
+            self.indent.patch = None;
+        }
+        moved
     }
 
     /// The white space right after flow collection `coll`'s opening

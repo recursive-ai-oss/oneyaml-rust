@@ -310,7 +310,7 @@ fn copies_and_moves_are_charged_for_their_indentation() {
     );
 }
 
-/// Removed content put back deeper is charged as written.
+/// Removed content put back deeper is charged what it gains.
 #[test]
 fn a_reinsertion_is_charged_for_its_indentation() {
     let (src, _) = with_source();
@@ -425,4 +425,203 @@ fn comment_lines_are_charged_for_their_indentation() {
         }),
         added,
     );
+}
+
+/// The column of the blocks below.
+const COL: usize = 40;
+
+fn pad() -> String {
+    " ".repeat(COL)
+}
+
+/// Comment lines already in the document that an edit writes again further
+/// in count the spaces they gain, however the edit comes to write them.
+#[test]
+fn comment_lines_written_again_are_charged() {
+    let (p, comments) = (pad(), "#\n".repeat(ITEMS));
+    let gained = ITEMS * COL;
+    // Above the first entry, before which a new one goes.
+    let src = format!("a:\n{p}  #\n{comments}{p}- 1\n");
+    exact(
+        "add before the first entry",
+        &src,
+        &patch(PatchOp::add("/a/0", Value::from(vec![Value::from(1)]))),
+        |before, after| added(before, after) + 2,
+    );
+    // Above the entry after a removed one.
+    let src = format!("a:\n{p}- 0\n{p}-\n{p}    - 1\n{p}- 3\n{p}  #\n{comments}{p}- 2\n");
+    exact(
+        "remove",
+        &src,
+        &patch(PatchOp::remove("/a/2")),
+        move |_, _| gained,
+    );
+    // Above the first entry, before which another is moved.
+    let src = format!("a:\n{p}  #\n{comments}{p}- 3\n{p}- z: 1\n");
+    exact(
+        "move_entry",
+        &src,
+        &edit(|d| d.get_mut("a")?.move_entry(1, 0)),
+        |before, after| added(before, after) + 2,
+    );
+}
+
+/// Comment lines between the `-` of a removed item and its value, and above
+/// a removed entry, count what they gain where it is put back.
+#[test]
+fn a_reinsertion_charges_its_comment_lines() {
+    let (p, comments) = (pad(), "#\n".repeat(ITEMS));
+    for (src, from) in [
+        (format!("s:\n- 0\n-\n{comments}  x: 1\nt:\n{p}- 1\n"), 1),
+        (format!("s:\n- 0\n{comments}- x: 1\nt:\n{p}- 1\n"), 1),
+    ] {
+        let without = {
+            let mut d = parse(&src, Limits::unlimited());
+            let _ = d.get_mut("s").unwrap().remove_at(from).unwrap();
+            d.to_string()
+        };
+        let run = edit(move |d| {
+            let removed = d.get_mut("s")?.remove_at(from)?;
+            d.get_mut("t")?
+                .insert_removed(removed)
+                .map(drop)
+                .map_err(|e| e.into_parts().0)
+        });
+        let mut free = parse(&src, Limits::unlimited());
+        run(&mut free).unwrap();
+        let out = free.to_string();
+        // What its lines had where they were taken from is not charged.
+        let need = added(&src, &out);
+        assert!(need >= ITEMS * COL, "{out}");
+        let mut doc = parse(&src, Limits::new().alias_byte_budget(need));
+        run(&mut doc).unwrap();
+        assert_eq!(doc.to_string(), out);
+        let mut doc = parse(&src, Limits::new().alias_byte_budget(need - 1));
+        assert!(run(&mut doc).unwrap_err().is_budget());
+        assert_eq!(doc.to_string(), without);
+    }
+}
+
+/// A new item of a flow list that goes on a line of its own is indented.
+#[test]
+fn a_flow_item_on_its_own_line_is_charged() {
+    let p = " ".repeat(2_000);
+    for nl in ["\n", "\r\n", "\r"] {
+        let src = format!("a: [1,{nl}{p}# c{nl}{p}2]{nl}");
+        exact(
+            "flow item",
+            &src,
+            &patch(PatchOp::add("/a/1", Value::from(1))),
+            added,
+        );
+        exact(
+            "flow item, insert_at",
+            &src,
+            &edit(|d| d.get_mut("a")?.insert_at(1, 1).map(drop)),
+            added,
+        );
+    }
+}
+
+/// The blank lines a new entry copies from its neighbour count their line
+/// breaks.
+#[test]
+fn copied_blank_lines_are_charged() {
+    for nl in ["\n", "\r\n", "\r"] {
+        let blanks = nl.repeat(2_000);
+        let src = format!("a:{nl}- 1{nl}{blanks}- 2{nl}");
+        let bytes = blanks.len();
+        exact(
+            "push",
+            &src,
+            &edit(|d| d.get_mut("a")?.push(3).map(drop)),
+            move |_, _| bytes,
+        );
+        exact(
+            "patch add",
+            &src,
+            &patch(PatchOp::add("/a/1", Value::from(3))),
+            move |_, _| bytes,
+        );
+    }
+}
+
+/// Moving text, or putting it back, costs only the indentation it gains:
+/// nothing at the column it was at.
+#[test]
+fn moved_text_costs_only_what_it_gains() {
+    let p = pad();
+    let items = format!("{p}- 1\n").repeat(ITEMS);
+    let src = format!("big:\n{p}# c\n{items}z: 1\n");
+    let none = || Limits::new().alias_byte_budget(0);
+
+    let mut doc = parse(&src, none());
+    doc.root_mut().unwrap().move_entry(0, 1).unwrap();
+    assert_eq!(doc.to_string(), format!("z: 1\nbig:\n{p}# c\n{items}"));
+
+    let mut doc = parse(&src, none());
+    let removed = doc.root_mut().unwrap().remove("big").unwrap();
+    let mut root = doc.root_mut().unwrap();
+    root.insert_removed_at(0, removed).unwrap();
+    assert_eq!(doc.to_string(), src);
+
+    // Ten columns further in, every line costs ten.
+    let deeper = " ".repeat(COL + 10);
+    let src = format!("s:\n{p}a:\n{p}- 0\n{items}{p}b: 1\nt:\n{deeper}c: 1\n");
+    let need = (ITEMS + 2) * 10;
+    let run = edit(|d| {
+        let removed = d.get_mut("s")?.remove("a")?;
+        d.get_mut("t")?
+            .insert_removed(removed)
+            .map(drop)
+            .map_err(|e| e.into_parts().0)
+    });
+    let mut doc = parse(&src, Limits::new().alias_byte_budget(need));
+    run(&mut doc).unwrap();
+    let mut doc = parse(&src, Limits::new().alias_byte_budget(need - 1));
+    assert!(run(&mut doc).unwrap_err().is_budget());
+}
+
+/// The members of a merge patch share one budget.
+#[test]
+fn merge_patch_members_share_the_budget() {
+    let src = deep("\n");
+    let col = 2 * DEPTH;
+    let members = 40;
+    let patch: String = (0..members)
+        .map(|i| format!("\"n{i}\": 1"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let patch = format!(
+        "{}{{{patch}}}{}",
+        "{\"k\": ".repeat(DEPTH),
+        "}".repeat(DEPTH)
+    );
+    let patch = MergePatch::from_json(&patch).unwrap();
+    let need = members * col;
+    let mut doc = parse(&src, Limits::new().alias_byte_budget(need));
+    doc.apply_merge_patch(&patch).unwrap();
+    let mut doc = parse(&src, Limits::new().alias_byte_budget(need - 1));
+    let refused = doc.apply_merge_patch(&patch).unwrap_err();
+    assert!(Refusal::Patch(refused).is_budget());
+    assert_eq!(doc.to_string(), src);
+}
+
+/// A multi-line string that cannot be a block scalar (the comment below it
+/// would be read as its text) is written on one line, which is still
+/// indented: a patch counts that for its later operations.
+#[test]
+fn a_one_line_item_is_charged_for_its_column() {
+    let p = " ".repeat(2_000);
+    let src = format!("a:\n{p}- 1\n{p}      # c\n{p}- 2\n");
+    let patch = Patch::new(vec![
+        PatchOp::add("/a/1", Value::from("l1\nl2")),
+        // Enough that the budget also covers the block scalar tried first.
+        PatchOp::add("/a/-", Value::from(vec![Value::from(7); 4])),
+    ]);
+    let run: Edit = Box::new(move |d| d.apply_patch(&patch).map_err(Refusal::Patch));
+    let mut doc = parse(&src, Limits::unlimited());
+    run(&mut doc).unwrap();
+    assert!(doc.to_string().contains(r#"- "l1\nl2""#), "{doc}");
+    exact("patch", &src, &run, added);
 }

@@ -266,3 +266,25 @@ fn a_move_to_a_shallower_column_that_just_fits_is_accepted() {
     assert_eq!(run(want.len()), Ok(want.clone()));
     assert!(run(want.len() - 1).unwrap_err().contains("Y2002"));
 }
+
+/// A retry that writes the old first entry's far-indented comment lines at
+/// its column makes that text shorter. The room left for the new entry
+/// counts that: a text that fits is accepted, with the same bytes.
+#[test]
+fn an_insertion_that_fits_once_comments_move_left_is_accepted() {
+    let src = format!("{}a: 1\n", format!("{}# c\n", " ".repeat(20)).repeat(150));
+    let value = "x\n".repeat(300);
+    let run = |limits: Limits| {
+        let mut doc = Document::parse_with(&src, &Settings::new().limits(limits)).unwrap();
+        let mut root = doc.root_mut().unwrap();
+        root.insert_entry_at_styled(0, "n", &value, NodeStyle::Block)
+            .map(drop)
+            .map(|()| doc.to_string())
+    };
+    let free = run(Limits::new()).unwrap();
+    assert!(free.len() < src.len(), "{}", free.len());
+    for max in [src.len(), src.len() + 1_050] {
+        let got = run(Limits::new().max_document_size(max)).unwrap();
+        assert_eq!(got, free, "{max}");
+    }
+}
