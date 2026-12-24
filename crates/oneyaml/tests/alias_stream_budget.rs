@@ -533,6 +533,8 @@ fn single_edits_count_what_they_indent() {
     let fit = 20 - refusals.len();
     assert!((2..5).contains(&fit), "{fit}");
     let message = refusals[0].to_string();
+    // Refused before the text is built.
+    assert!(message.contains("indenting the written text"), "{message}");
     assert!(message.contains("10000 bytes"), "{message}");
 
     // Again, on the documents that were counted: it adds nothing.
@@ -608,15 +610,58 @@ fn patches_count_what_they_indent() {
     assert_eq!(patched(&mut stream, &add), 3);
 }
 
-/// The aliases inside what a node's aliases reach are not nodes of their own.
+/// The alias nodes inside what a node's aliases reach are not nodes of their
+/// own: the node read is not refused before its own expansion is over.
 #[test]
-fn a_node_read_is_refused_no_earlier_than_the_whole_read() {
-    let src = "a: &a [1, 1]\nb: &b [*a, *a]\nc: [*b]\n";
-    for nodes in 0..30 {
-        let limits = Limits::new().alias_budget(nodes);
-        let doc = oneyaml::Document::parse_with(src, &Settings::new().limits(limits)).unwrap();
-        let whole = doc.to_value().is_ok();
-        let node = doc.get_path(path!["c"]).unwrap().deserialize::<Value>();
-        assert!(!whole || node.is_ok(), "{nodes}");
+fn a_node_read_is_refused_for_what_it_expands_only() {
+    let src = "a: &a [1, 1]\nb: &b [*a]\nc: [*b]\n";
+    let read = |nodes: usize| {
+        let settings = Settings::new().limits(Limits::new().alias_budget(nodes));
+        let doc = oneyaml::Document::parse_with(src, &settings).unwrap();
+        doc.get_path(path!["c"]).unwrap().deserialize::<Value>()
+    };
+    // `b` and the `a` in it: four nodes.
+    read(4).unwrap();
+    assert_eq!(read(3).unwrap_err().code(), code::ALIAS_BUDGET_EXCEEDED);
+}
+
+/// A document that was grown has no more budget when read itself (`z` is
+/// read before the aliases).
+#[test]
+fn a_grown_document_has_the_budgets_it_was_parsed_with() {
+    let copies = format!(
+        "---\nz: 0\na: &a [{}]\nb: [{}]\n",
+        list("1", 999),
+        list("*a", 150)
+    );
+    let text = format!(
+        "---\nz: 0\na: &a {}\nb: [{}]\n",
+        "x".repeat(90_000),
+        list("*a", 5)
+    );
+    // 450,000 bytes copied, in a budget of 200,000 until the growth.
+    let limits = Limits::untrusted().alias_byte_budget_ratio(1, 200_000);
+    for (doc, limits, value, code) in [
+        (
+            copies,
+            Limits::untrusted(),
+            Value::from(vec![Value::from(1u32); 200_000]),
+            code::ALIAS_BUDGET_EXCEEDED,
+        ),
+        (
+            text,
+            limits,
+            Value::from("y".repeat(900_000)),
+            code::ALIAS_BYTE_BUDGET_EXCEEDED,
+        ),
+    ] {
+        let src = doc + "---\nx: 1\n";
+        let mut stream = Stream::parse_with(src, &Settings::new().limits(limits)).unwrap();
+        let mut first = stream.document_mut(0).unwrap();
+        assert_eq!(first.to_value().unwrap_err().code(), code);
+        first.set_path(path!["z"], &value).unwrap();
+        assert_eq!(first.to_value().unwrap_err().code(), code);
+        let node = first.get_path(path!["b"]).unwrap();
+        assert_eq!(node.deserialize::<Value>().unwrap_err().code(), code);
     }
 }

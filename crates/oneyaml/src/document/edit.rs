@@ -1617,9 +1617,8 @@ impl Document {
 
     /// Inserts `frag` as `put` says, keeping the index.
     pub(super) fn t_insert(&mut self, put: Put, frag: Fragment) -> Result<Inserted, EditError> {
-        if self.must_count() {
-            return self.group(false, |d| d.t_insert(put, frag), |_, _| Ok(()));
-        }
+        // Indentation is counted where a group ends.
+        debug_assert!(self.tree().in_group() || self.indent.pending() == 0);
         let span = match put {
             Put::After(x) | Put::Before(x) | Put::LineAfter(x) | Put::Append(x) => {
                 self.tree().get(x).map_or(Span::empty(0), TreeNode::span)
@@ -1648,9 +1647,8 @@ impl Document {
         frag: Fragment,
         line: bool,
     ) -> Result<Inserted, EditError> {
-        if self.must_count() {
-            return self.group(false, |d| d.t_replace(a, b, frag, line), |_, _| Ok(()));
-        }
+        // Indentation is counted where a group ends.
+        debug_assert!(self.tree().in_group() || self.indent.pending() == 0);
         let (plan, span) = {
             let t = self.tree();
             let na = t.get(a).map_err(|_| EditError::StaleNode)?;
@@ -1711,7 +1709,7 @@ impl Document {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.group(true, f, |_, _| Ok(()))
+        self.atomic_then(f, |_, _| Ok(()))
     }
 
     /// [`Document::atomic`], with `keep` run once every check of the
@@ -1722,29 +1720,10 @@ impl Document {
         f: impl FnOnce(&mut Self) -> Result<T, E>,
         keep: impl FnOnce(&Self, &T) -> Result<(), E>,
     ) -> Result<T, E> {
-        self.group(true, f, keep)
-    }
-
-    /// A single step that writes indentation a stream's budget must count:
-    /// run as a group of its own, so that a refused charge undoes it.
-    fn must_count(&self) -> bool {
-        !self.tree().in_group()
-            && self.indent.pending() > 0
-            && self.shared.shares(self.index).is_some()
-    }
-
-    /// `checks`: whether this is a whole edit, whose text is checked at the
-    /// end of its outermost group.
-    fn group<T, E: From<EditError>>(
-        &mut self,
-        checks: bool,
-        f: impl FnOnce(&mut Self) -> Result<T, E>,
-        keep: impl FnOnce(&Self, &T) -> Result<(), E>,
-    ) -> Result<T, E> {
         // The outermost group checks the final space line's
         // reader once, at its end (never per step).
         let outer = !self.tree().in_group();
-        if outer && checks {
+        if outer {
             let before = self.tail_reader();
             self.tail = TailGuard {
                 before,
@@ -1760,18 +1739,15 @@ impl Document {
         match f(self) {
             Ok(v) => {
                 if outer {
-                    let mut checked = Ok(());
-                    if checks {
-                        let neighbour = std::mem::take(self.error_neighbour.get_mut());
-                        checked = self.check_tail().and_then(|()| {
-                            if neighbour && !self.errors_read_back() {
-                                Err(EditError::ReadOnly { at: Path::new() })
-                            } else {
-                                Ok(())
-                            }
-                        });
-                        self.tail = TailGuard::default();
-                    }
+                    let neighbour = std::mem::take(self.error_neighbour.get_mut());
+                    let checked = self.check_tail().and_then(|()| {
+                        if neighbour && !self.errors_read_back() {
+                            Err(EditError::ReadOnly { at: Path::new() })
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    self.tail = TailGuard::default();
                     let kept = checked
                         .map_err(E::from)
                         .and_then(|()| self.count_indentation().map_err(E::from))
@@ -1792,10 +1768,8 @@ impl Document {
             }
             Err(e) => {
                 if outer {
-                    if checks {
-                        self.tail = TailGuard::default();
-                        *self.error_neighbour.get_mut() = false;
-                    }
+                    self.tail = TailGuard::default();
+                    *self.error_neighbour.get_mut() = false;
                     self.indent.take();
                 }
                 self.rollback(txn)?;
