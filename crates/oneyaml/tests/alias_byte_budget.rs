@@ -423,23 +423,37 @@ fn refused_node_reads_are_cheap() {
     }
 }
 
-/// 1,000 documents, each over its own byte budget at a `%TAG` use: each
-/// refused where it goes over, the per-document bound being
-/// `max_documents` × the budget (`untrusted()`, document size lifted to
-/// hold the stream).
+/// 1,000 documents that each write out about 10 MB through a `%TAG` prefix,
+/// under `untrusted()` with the document size lifted to hold the stream. One
+/// budget, twice the stream's length, covers them all: documents are read
+/// until it is spent, and every other one is refused.
 #[test]
 #[ignore = "slow: runs in CI"]
-fn a_thousand_documents_are_each_refused() {
-    let doc = tag_prefix(20_000, 500);
+fn a_thousand_documents_share_one_budget() {
+    const PREFIX: usize = 20_000;
+    const USES: usize = 500;
+    let doc = tag_prefix(PREFIX, USES);
     let src = vec![doc.as_str(); 1000].join("...\n");
     let s = with(Limits::untrusted().max_document_size(usize::MAX));
     let stream = Stream::parse_with(src.as_str(), &s).unwrap();
     assert_eq!(stream.len(), 1000);
-    let refused = stream
-        .documents()
-        .filter(|d| d.to_value().unwrap_err().code() == code::ALIAS_BYTE_BUDGET_EXCEEDED)
-        .count();
-    assert_eq!(refused, 1000);
+    let mut read = 0;
+    for (i, d) in stream.documents().enumerate() {
+        match d.to_value() {
+            Ok(_) => {
+                assert_eq!(read, i, "a document was read after one was refused");
+                read += 1;
+            }
+            Err(e) => assert_eq!(e.code(), code::ALIAS_BYTE_BUDGET_EXCEEDED),
+        }
+    }
+    // Each document counts at least the prefix for every use of it.
+    assert!(read >= 1);
+    assert!(
+        read * PREFIX * USES <= 2 * src.len(),
+        "{read} documents read"
+    );
+    // Read one after the other, the first has only its own length to go by.
     let mut it = Deserializer::from_str_with(&src, &s);
     let first = Value::deserialize(it.next().unwrap()).unwrap_err();
     assert_eq!(first.code(), code::ALIAS_BYTE_BUDGET_EXCEEDED);
