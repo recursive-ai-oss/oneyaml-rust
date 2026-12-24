@@ -693,6 +693,10 @@ impl Document {
     /// although the document would not have grown: the same large value moved
     /// there and back many times, for example.
     ///
+    /// An operation beside more comment lines than the limits allow is refused
+    /// the same way (see
+    /// [`Limits::alias_byte_budget`](crate::Limits::alias_byte_budget)).
+    ///
     /// ```
     /// use oneyaml::{Document, Patch, PatchErrorKind};
     ///

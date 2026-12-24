@@ -52,6 +52,7 @@ use oneyaml_syntax::tree::{Node as TreeNode, SyntaxKind, SyntaxTree};
 use super::comments::{self as cm, Key};
 use super::place::{self, Coll};
 use super::{CommentOwner, Document, EditError, NodeId, TreeId};
+use crate::construct::budget::comment_window_budget_exceeded;
 
 /// An internal invariant failed (`debug_assert!` plus an error in
 /// release).
@@ -59,6 +60,14 @@ fn internal(what: &str) -> EditError {
     debug_assert!(false, "node edit comments: {what}");
     EditError::Internal
 }
+
+/// What a comment in an edit's window is counted as, against the alias byte
+/// budget or [`COMMENT_WINDOW_FLOOR`], whichever is larger.
+const BYTES_PER_COMMENT: usize = 256;
+
+/// The least the comments of a window are held to, so that a budget lowered to
+/// forbid aliases still allows ordinary edits.
+const COMMENT_WINDOW_FLOOR: usize = 8 << 20;
 
 /// A comment's owner as seen from an entry that is removed or re-inserted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -570,9 +579,28 @@ pub(super) struct Carry {
 }
 
 impl Document {
+    /// Refuses a window of `lines` comments that the limits do not allow.
+    fn check_comment_window(&self, lines: usize) -> Result<(), EditError> {
+        let allowed = self.allowance();
+        let limit = allowed.budget.max(COMMENT_WINDOW_FLOOR);
+        if lines.saturating_mul(BYTES_PER_COMMENT) > limit {
+            let most = limit / BYTES_PER_COMMENT;
+            let e = comment_window_budget_exceeded(lines, most, limit, self.span());
+            return Err(EditError::rejected(&e));
+        }
+        Ok(())
+    }
+
     /// The rulebook owners (explicit ones aside) of `comments`, deciding
     /// each run once.
+    ///
+    /// An edit holds several hundred bytes for each comment it attributes,
+    /// so a run of comment lines too long for the limits is refused here,
+    /// before any of that is built.
     pub(super) fn rule_owners(&self, comments: &[TreeNode<'_>]) -> Result<IdMap<Key>, EditError> {
+        if comments.len() > COMMENT_WINDOW_FLOOR / BYTES_PER_COMMENT {
+            self.check_comment_window(comments.len())?;
+        }
         let decided = self.decide_runs(comments.iter().copied());
         let mut out = IdMap::with_capacity_and_hasher(decided.len(), Default::default());
         for (c, a) in decided {

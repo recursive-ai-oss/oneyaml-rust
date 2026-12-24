@@ -775,6 +775,10 @@ pub(super) struct Mark {
     generation: u64,
 }
 
+/// How many items, beyond twice those a sweep left, the indexes take in
+/// before the next one.
+const SWEEP_SLACK: usize = 1024;
+
 /// The lookup indexes of one tree's collections (in `Shared`). A `BTreeMap` by
 /// handle (for a later `no_std` flag); content-keyed maps use `RandomState`.
 #[derive(Clone, Debug)]
@@ -786,6 +790,15 @@ pub(super) struct Indexes {
     log: Vec<Op>,
     /// Edits reported since the last sweep of dead collections.
     touches: usize,
+    /// The items the indexes held after the last sweep of dead
+    /// collections, and those built or inserted since.
+    swept: usize,
+    added: usize,
+    /// The items of gone collections the last sweep had to keep.
+    stale_items: usize,
+    /// The first generation built inside the open edit group: older
+    /// indexes are of collections a rollback can bring back.
+    group: u64,
     /// The wide mappings of short entries a lookup has walked. An entry
     /// stays while its mapping does, also once the index is built: an index
     /// built in an edit group that is rolled back goes with it, and the next
@@ -802,6 +815,10 @@ impl Default for Indexes {
             next_generation: 0,
             log: Vec::new(),
             touches: 0,
+            swept: 0,
+            added: 0,
+            stale_items: 0,
+            group: 0,
             walked: BTreeSet::new(),
         }
     }
@@ -851,11 +868,15 @@ impl Indexes {
 
     /// Builds and keeps the index of `coll` from its YAML nodes `items`
     /// and the kinds of its keys (`keys`, a mapping's, in document order).
+    /// `live`: whether a collection is still in the tree; `grouped`: whether
+    /// an edit group is open.
     fn install(
         &mut self,
         coll: Slot,
         items: &[Slot],
         keys: Option<Vec<(Slot, KeyKind)>>,
+        live: impl Fn(Slot) -> bool,
+        grouped: bool,
     ) -> Option<()> {
         let mapping = keys.is_some();
         let generation = self.next_generation;
@@ -879,7 +900,42 @@ impl Indexes {
             ix.add_key((id, class, pos), &mut self.rng)?;
         }
         self.map.insert(coll, ix);
+        // An edit can replace a collection many times before a group of
+        // edits ends, or in few groups, each time leaving an index behind.
+        // Sweeping once as much came in as was left keeps what is held in
+        // proportion to what is in the tree, at amortised O(1) per item.
+        // Inside a group, an index from before it stays although its
+        // collection is gone for now: a rollback brings both back, and a
+        // refused patch must not cost the next reads a rebuild.
+        self.added = self.added.saturating_add(items.len());
+        if self.due(0) {
+            let older = if grouped { self.group } else { 0 };
+            self.sweep(older, live);
+        }
         Some(())
+    }
+
+    /// Whether as much came in since the last sweep as it left.
+    fn due(&self, held_over: usize) -> bool {
+        self.added.saturating_add(held_over) > self.swept.saturating_add(SWEEP_SLACK)
+    }
+
+    /// Drops the indexes of collections that are gone, except those of a
+    /// generation before `older`.
+    fn sweep(&mut self, older: u64, live: impl Fn(Slot) -> bool) {
+        let (mut kept, mut gone) = (0usize, 0usize);
+        self.map.retain(|id, ix| {
+            let here = live(*id);
+            let sum = if here { &mut kept } else { &mut gone };
+            let stays = here || ix.generation < older;
+            if stays {
+                *sum = sum.saturating_add(ix.items.len());
+            }
+            stays
+        });
+        self.swept = kept;
+        self.stale_items = gone;
+        self.added = 0;
     }
 
     /// Drops `coll`'s index, which disagreed with its tree (never a
@@ -943,6 +999,7 @@ impl Indexes {
             return;
         };
         let generation = ix.generation;
+        self.added = self.added.saturating_add(ids.len());
         let mut ok = ix.items.insert_at(pos, &ids).is_some();
         for k in &keys {
             ok = ok && ix.add_key(*k, &mut self.rng).is_some();
@@ -1022,9 +1079,14 @@ impl Indexes {
     pub(super) fn settle(&mut self, live: impl Fn(Slot) -> bool) {
         self.log.clear();
         self.touches = self.touches.saturating_add(1);
-        if self.touches > self.map.len().saturating_mul(2).saturating_add(16) {
+        // Nothing can be rolled back any more, so the older indexes a group
+        // had to keep go too; `due` sees to them however few the groups.
+        let often = self.touches > self.map.len().saturating_mul(2).saturating_add(16);
+        if often || self.due(self.stale_items) {
+            self.sweep(0, &live);
+        }
+        if often {
             self.touches = 0;
-            self.map.retain(|id, _| live(*id));
             self.walked.retain(|id| live(*id));
         }
     }
@@ -1164,7 +1226,8 @@ impl Document {
                     .map(Slot::of)
                     .collect()
             };
-            g.install(id, &ids, keys)?;
+            let tree = &self.shared.tree;
+            g.install(id, &ids, keys, |c| c.node(tree).is_some(), tree.in_group())?;
         }
         // A mapping's items pair up (keys and values) whenever it is read.
         let r = g
@@ -1363,10 +1426,13 @@ impl Document {
     /// Where an edit group starts, for [`Document::lookup_undo`].
     pub(super) fn lookup_mark(&mut self) -> Mark {
         std::sync::Arc::get_mut(&mut self.shared).map_or_else(Mark::default, |s| {
-            s.lookups
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .mark()
+            let grouped = s.tree.in_group();
+            let g = s.lookups.get_mut().unwrap_or_else(PoisonError::into_inner);
+            // (Taken before the syntax layer opens the group.)
+            if !grouped {
+                g.group = g.next_generation;
+            }
+            g.mark()
         })
     }
 
@@ -1469,6 +1535,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::{Patch, PatchOp};
 
     /// Handles to put in a treap (any distinct ones).
     fn ids(n: usize) -> Vec<Slot> {
@@ -1680,5 +1747,130 @@ mod tests {
         build_index(&doc);
         doc.lookup_undo(Mark::default(), false);
         assert!(doc.shared.lookups.lock().unwrap().is_empty());
+    }
+
+    /// The items all indexes of `doc` hold.
+    fn held(doc: &Document) -> usize {
+        let g = doc.shared.lookups.lock().unwrap();
+        g.map.values().map(|ix| ix.items.len()).sum()
+    }
+
+    /// Which indexes `doc` holds.
+    fn generations(doc: &Document) -> Vec<u64> {
+        let g = doc.shared.lookups.lock().unwrap();
+        let mut all: Vec<u64> = g.map.values().map(|ix| ix.generation).collect();
+        all.sort_unstable();
+        all
+    }
+
+    const WIDTH: usize = 200;
+    const ROUNDS: usize = 40;
+
+    /// A wide list, and a wide mapping of long keys, each as `a`; with the
+    /// pointer of an entry in it.
+    fn wide_values() -> [(String, &'static str, String); 2] {
+        let key = "k".repeat(100);
+        let list = "- 1\n".repeat(WIDTH);
+        let map: String = (0..WIDTH).map(|i| format!("  {key}{i}: 1\n")).collect();
+        [
+            (format!("a:\n{list}z: 1\n"), "1", "list".to_owned()),
+            (format!("a:\n{map}z: 1\n"), "7", key),
+        ]
+    }
+
+    /// One round of operations that leaves the index of a collection behind,
+    /// after reading in it twice.
+    fn rounds(entry: &str) -> [Vec<PatchOp>; 2] {
+        let test = |at: &str| PatchOp::test(format!("/{at}/{entry}"), Value::from(1));
+        let moves = vec![
+            PatchOp::move_value("/a", "/m"),
+            test("m"),
+            test("m"),
+            PatchOp::move_value("/m", "/a"),
+            test("a"),
+            test("a"),
+        ];
+        let value: Value = (0..WIDTH)
+            .map(|_| Value::from(1))
+            .collect::<Vec<_>>()
+            .into();
+        let replaces = vec![
+            PatchOp::replace("/a", value),
+            PatchOp::test("/a/1", Value::from(1)),
+            PatchOp::replace("/a", Value::from(1)),
+        ];
+        [moves, replaces]
+    }
+
+    /// Indexes of collections that are gone are dropped as new ones come in,
+    /// within one patch and over many.
+    #[test]
+    fn what_the_indexes_hold_follows_the_tree() {
+        let bound = 2 * 2 * WIDTH + SWEEP_SLACK;
+        for (src, entry, key) in wide_values() {
+            let entry = if key == "list" {
+                entry.to_owned()
+            } else {
+                format!("{key}{entry}")
+            };
+            for (kind, round) in rounds(&entry).into_iter().enumerate() {
+                let mut doc = Document::parse(src.as_str()).unwrap();
+                let ops: Vec<PatchOp> = (0..ROUNDS).flat_map(|_| round.clone()).collect();
+                doc.apply_patch(&Patch::new(ops)).unwrap();
+                assert!(held(&doc) <= bound, "one patch {kind}: {}", held(&doc));
+
+                let mut doc = Document::parse(src.as_str()).unwrap();
+                let patch = Patch::new(round);
+                let mut most = 0;
+                for _ in 0..ROUNDS {
+                    doc.apply_patch(&patch).unwrap();
+                    most = most.max(held(&doc));
+                }
+                assert!(most >= WIDTH && most <= bound, "patches {kind}: {most}");
+                assert!(held(&doc.clone()) <= bound);
+                doc.check_lookup_indexes().unwrap();
+            }
+        }
+    }
+
+    /// A refused patch that swept indexes leaves lookups right.
+    #[test]
+    fn lookups_are_right_after_a_refused_patch_that_swept() {
+        for (src, entry, key) in wide_values() {
+            let entry = if key == "list" {
+                entry.to_owned()
+            } else {
+                format!("{key}{entry}")
+            };
+            let path = if key == "list" {
+                format!("a[{entry}]")
+            } else {
+                format!("a.{entry}")
+            };
+            let mut doc = Document::parse(src.as_str()).unwrap();
+            let read = |doc: &Document| {
+                let value = doc.get_path(path.as_str()).and_then(|n| n.as_i64());
+                assert_eq!(value, Some(1));
+                doc.check_lookup_indexes().unwrap();
+            };
+            read(&doc);
+            read(&doc);
+            let mut ops: Vec<PatchOp> = (0..ROUNDS)
+                .flat_map(|_| rounds(&entry)[0].clone())
+                .collect();
+            ops.push(PatchOp::test("/z", Value::from(2)));
+            let patch = Patch::new(ops);
+            let kept = generations(&doc);
+            for _ in 0..6 {
+                doc.apply_patch(&patch).unwrap_err();
+                // The indexes from before the patch are the same ones: a
+                // sweep inside it did not drop them.
+                assert!(generations(&doc).starts_with(&kept), "rebuilt");
+                assert_eq!(doc.to_string(), src);
+                read(&doc);
+                read(&doc);
+                assert!(held(&doc) <= 2 * 2 * WIDTH + SWEEP_SLACK);
+            }
+        }
     }
 }

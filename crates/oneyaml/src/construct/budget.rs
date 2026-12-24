@@ -204,6 +204,28 @@ pub(crate) fn kept_text_budget_exceeded(limit: usize, span: Span) -> Error {
     ))
 }
 
+/// The same limit reached by the comment lines an edit would have to decide
+/// the owners of at once.
+pub(crate) fn comment_window_budget_exceeded(
+    lines: usize,
+    most: usize,
+    limit: usize,
+    span: Span,
+) -> Error {
+    Error::new(
+        code::ALIAS_BYTE_BUDGET_EXCEEDED,
+        format!(
+            "the edit has {lines} comment lines to attribute at once, \
+             more than the {most} that {limit} bytes allow"
+        ),
+        Some(span),
+    )
+    .with_help(format!(
+        "raise Limits::alias_byte_budget above {limit} bytes, \
+         or use Limits::unlimited() for fully trusted input"
+    ))
+}
+
 /// The same limit reached by the indentation an edit or patch would write.
 pub(crate) fn indentation_budget_exceeded(
     budget: usize,

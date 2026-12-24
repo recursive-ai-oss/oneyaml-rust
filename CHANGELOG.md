@@ -41,6 +41,8 @@ values of many documents of an untrusted file, upgrade.
   `Limits::max_document_size`.
 - **Patches that replace or move the same text again and again,** which kept
   every replaced copy until the patch ended.
+- **Edits beside long runs of comment lines,** which used about 480 bytes for
+  each line.
 - **Files of many documents that use aliases.** Each document had an alias
   budget of its own, so what a program that keeps every document could be made
   to hold grew with the number of documents.
@@ -60,7 +62,9 @@ know:
   the document's length. If your program lowered `Limits::alias_byte_budget`,
   leave room in it for indentation: with `alias_byte_budget(0)`, meant to
   forbid aliases, inserting a nested value or a `set_leading` comment in a
-  nested place is now refused too. Details are under *Changed*.
+  nested place is now refused too. An edit beside more than about 32,000
+  comment lines is also refused under `untrusted()`, about 262,000 by default.
+  Details are under *Changed*.
 - **Reading after an edit is fast again.** If your program edits a document
   and then keeps reading long lists or large maps from it, oneyaml 1.3.0 could
   take several times as long as 1.2.0, and longer still when patches are
@@ -165,7 +169,19 @@ know:
   the alias byte budget, and than twice the document's length when it starts,
   is now refused with `Y2009` too, and changes nothing.
   This is a separate count for each patch. Single calls such as `set` or
-  `move_entry` are not held to it.
+  `move_entry` are not held to it. The lookup indexes a document keeps
+  for long lists and large mappings no longer pile up either when a list or
+  mapping is replaced again and again: they stay in proportion to the
+  document.
+
+  An edit beside a long run of comment lines used about 480 bytes of memory
+  for each line (768 MB for a 3.2 MB document). Now each comment line an edit
+  has to attribute at once is counted as 256 bytes against the alias byte
+  budget, or 8 MiB where that is more, and the edit is refused with `Y2009`
+  before that memory is taken. With `Limits::untrusted()` that allows about
+  32,000 comment lines next to one entry (or inside the node an edit replaces
+  or removes), with the default limits about 262,000. This holds for single
+  edits and for patches.
 
   Not counted: indentation that text already had, the single line that an
   anchor or alias edit indents, the blank lines you ask for with

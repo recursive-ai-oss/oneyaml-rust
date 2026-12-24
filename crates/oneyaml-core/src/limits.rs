@@ -252,6 +252,13 @@ impl Limits {
     /// document's length when the patch starts where that is more: a separate
     /// count for each patch, added to nothing else.
     ///
+    /// And an edit beside a long run of comment lines holds several hundred
+    /// bytes for each line while it works out whom they belong to. Each line
+    /// is counted as 256 bytes against the budget, or 8 MiB where that is
+    /// more, again as a separate count: under [`Limits::untrusted()`] about
+    /// 32,000 comment lines next to one entry (or inside the node an edit
+    /// replaces or removes), with the default limits about 262,000.
+    ///
     /// Exceeding it is `Y2009` (`code::ALIAS_BYTE_BUDGET_EXCEEDED`).
     /// Independent of [`Limits::alias_budget`], which counts nodes.
     #[must_use]

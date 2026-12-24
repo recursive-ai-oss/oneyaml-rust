@@ -217,7 +217,7 @@ pub(super) fn apply_merge_in(
     let mut stack = vec![first];
     while !stack.is_empty() {
         run.arm(doc);
-        let done = step(doc, &mut run.texts, &mut stack);
+        let done = step(doc, run, &mut stack);
         run.settle(doc);
         let done = done.and_then(|()| run.check_kept(doc).map_err(|e| (e, None)));
         done.map_err(|(e, key)| {
@@ -233,7 +233,7 @@ pub(super) fn apply_merge_in(
 /// The error says which member it was working on.
 fn step<'p>(
     doc: &mut Document,
-    texts: &mut Texts,
+    run: &mut Run,
     stack: &mut Vec<Frame<'p>>,
 ) -> Result<(), (PatchError, Option<&'p str>)> {
     let Some(top) = stack.last_mut() else {
@@ -249,7 +249,7 @@ fn step<'p>(
             // A member that is not there is already gone. A mapping that lost
             // its last member and was rewritten as `{}` has no more members.
             let found = match &frame {
-                Some(f) => member(doc, texts, f.map, name),
+                Some(f) => member(doc, &mut run.texts, f.map, name),
                 None => Ok(None),
             };
             let found = match found {
@@ -262,9 +262,12 @@ fn step<'p>(
                 // would delete it for everything else that uses that mapping.
                 Some((_, _, true)) => return Err((merged_error(), Some(name))),
                 Some((id, key, false)) => {
-                    remove_node(doc, texts, id).map_err(|e| (e, Some(name)))?;
+                    remove_node(doc, &mut run.texts, id).map_err(|e| (e, Some(name)))?;
+                    // Each removal can move the comments below it again:
+                    // checked before the next one, not after them all.
+                    run.check_kept(doc).map_err(|e| (e, Some(name)))?;
                     if let Some(f) = &frame {
-                        texts.removed(f.map, name, key);
+                        run.texts.removed(f.map, name, key);
                     }
                 }
                 None => {}
@@ -284,7 +287,7 @@ fn step<'p>(
     match value {
         Value::Null => top.gone.push(name),
         Value::Mapping(inner) => {
-            let found = member(doc, texts, top.map, name).map_err(fail)?;
+            let found = member(doc, &mut run.texts, top.map, name).map_err(fail)?;
             let kind = match found {
                 Some((id, _, merged)) => Some((
                     id,
@@ -304,19 +307,18 @@ fn step<'p>(
                     return Err(fail(refused_alias()));
                 }
                 Some((id, false, Target::Other)) => {
-                    replace_node(doc, texts, id, &without_nulls(value)).map_err(fail)?;
+                    replace_node(doc, &mut run.texts, id, &without_nulls(value)).map_err(fail)?;
                 }
-                None => {
-                    insert_member(doc, texts, map, name, &without_nulls(value)).map_err(fail)?
-                }
+                None => insert_member(doc, &mut run.texts, map, name, &without_nulls(value))
+                    .map_err(fail)?,
             }
         }
         other => {
-            let found = member(doc, texts, top.map, name).map_err(fail)?;
+            let found = member(doc, &mut run.texts, top.map, name).map_err(fail)?;
             match found {
                 Some((_, _, true)) => return Err(fail(merged_error())),
-                Some((id, _, false)) => replace_node(doc, texts, id, other),
-                None => insert_member(doc, texts, map, name, other),
+                Some((id, _, false)) => replace_node(doc, &mut run.texts, id, other),
+                None => insert_member(doc, &mut run.texts, map, name, other),
             }
             .map_err(fail)?;
         }
