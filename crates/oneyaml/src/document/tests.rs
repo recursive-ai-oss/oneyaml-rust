@@ -141,6 +141,28 @@ fn fills() -> usize {
     FILLS.with(std::cell::Cell::get)
 }
 
+/// Under a shared budget, reads and patches between edits never list the
+/// stream's nodes (O(stream) after every edit): the count made at the parse
+/// is the one used, however far past the floor.
+#[test]
+fn a_shared_budget_never_counts_the_stream_again() {
+    let limits = crate::Limits::untrusted().alias_budget_ratio(2, 100);
+    let settings = crate::Settings::new().limits(limits);
+    let patch = r#"[{"op":"copy","from":"/c","path":"/d"}]"#;
+    let patch = crate::Patch::from_json(patch).unwrap();
+    let doc = format!("---\na: 1\nb: &b [{}]\nc: [*b]\n", vec!["1"; 100].join(","));
+    let mut stream = crate::Stream::parse_with(doc.repeat(20), &settings).unwrap();
+    for i in 0..20 {
+        let mut d = stream.document_mut(i).unwrap();
+        d.set_path("a", 3).unwrap();
+        d.to_value().unwrap();
+        let c = d.get("c").unwrap();
+        c.deserialize::<crate::Value>().unwrap();
+        assert!(d.shared.node_events.get().is_none(), "{i}");
+        d.apply_patch(&patch).unwrap();
+    }
+}
+
 /// Counts one per-document read (see `DOC_READS`).
 pub(super) fn count_doc_read() {
     DOC_READS.with(|c| c.set(c.get().saturating_add(1)));
